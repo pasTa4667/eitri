@@ -76,8 +76,9 @@ export async function prepareNativeCheck(
   };
 }
 
-export async function consumeNativeCheck(request, source) {
-  assert.equal(request.kind, 'baseline');
+export async function consumeNativeCheck(request, source, kind = 'baseline') {
+  assert.ok(['baseline', 'browser'].includes(kind));
+  assert.equal(request.kind, kind);
   request.signal.throwIfAborted();
   assert.ok(source?.workerAcceptance && source?.workerConsumption);
   await source.workerAcceptance.accept();
@@ -86,13 +87,17 @@ export async function consumeNativeCheck(request, source) {
   request.signal.throwIfAborted();
   assert.equal(consumed.run.state, 'settled');
   assert.deepEqual(consumed.run.cleanup, { kind: 'owned-removed', cache: 'retained' });
-  assert.equal(consumed.run.outcome.kind, 'baseline-reproduced');
+  assert.equal(
+    consumed.run.outcome.kind,
+    kind === 'baseline' ? 'baseline-reproduced' : 'candidate-passed',
+  );
   return { type: 'consumed-browser' };
 }
 
 // Shape/acknowledgement boundary only. Controller/native admission independently authenticates
 // the worker history; a model's acknowledgement never certifies that tests actually ran.
-export function validateNativeCheckResult(text) {
+export function validateNativeCheckResult(text, kind = 'baseline') {
+  assert.ok(['baseline', 'browser'].includes(kind));
   assert.equal(typeof text, 'string');
   assert.ok(Buffer.byteLength(text) <= 32768);
   const value = JSON.parse(text);
@@ -112,7 +117,7 @@ export function validateNativeCheckResult(text) {
   for (const key of ['id', 'caseId', 'actionId']) assert.ok(uuid(value[key]));
   assert.match(value.candidate, /^[0-9a-f]{40,64}$/);
   assert.match(value.configuration, /^[0-9a-f]{64}$/);
-  assert.equal(value.kind, 'baseline');
+  assert.equal(value.kind, kind);
   assert.equal(value.passed, true);
   assert.equal(value.simulated, false);
   assert.ok(
@@ -133,7 +138,7 @@ export function validateNativeCheckResult(text) {
     'outcome',
   ]);
   assert.equal(p.kind, 'frozen-browser-consumed-v1');
-  assert.equal(p.outcome, 'baseline-reproduced');
+  assert.equal(p.outcome, kind === 'baseline' ? 'baseline-reproduced' : 'candidate-passed');
   for (const key of ['ownerId', 'acceptanceId', 'runId']) assert.ok(uuid(p[key]));
   assert.match(p.requestDigest, /^[0-9a-f]{64}$/);
   for (const key of ['epoch', 'admittedAt', 'deadline', 'finishedAt'])
@@ -142,12 +147,15 @@ export function validateNativeCheckResult(text) {
   return value.id;
 }
 
-export async function verifyNativeCheck(controller, selected) {
+export async function verifyNativeCheck(controller, selected, kind = 'baseline') {
   assert.equal(selected.checks.length, 1);
   const check = selected.checks[0];
-  validateNativeCheckResult(JSON.stringify({ ...check, controlVersion: selected.case.version }));
+  validateNativeCheckResult(
+    JSON.stringify({ ...check, controlVersion: selected.case.version }),
+    kind,
+  );
   assert.equal(check.caseId, selected.case.id);
-  assert.equal(check.candidate, selected.case.base);
+  assert.equal(check.candidate, kind === 'baseline' ? selected.case.base : selected.case.candidate);
   const history = await controller.inspectWorkerConsumedHistory(check.caseId, check.actionId);
   assert.equal(history.state, 'consumed');
   assert.equal(history.history.value.state, 'settled');

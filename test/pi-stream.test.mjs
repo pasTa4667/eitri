@@ -5,7 +5,30 @@ import { mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { probePiStream, observations } from '../prototypes/pi-stream.mjs';
+import { probePiStream, observations, verifyInstalledSources } from '../prototypes/pi-stream.mjs';
+import { validateAssistant } from '../prototypes/pi-stream-protocol.mjs';
+import { finalResponse } from '../prototypes/pi-stream-fixtures.ts';
+
+test('reviewed installed Pi 1.5.0 passes the selected-source guard', async () => {
+  assert.equal(observations.sdkVersion, '1.5.0');
+  await verifyInstalledSources();
+});
+
+test('Pi 1.5.0 cost provenance is preserved as a strict optional boolean', () => {
+  for (const value of [false, true]) {
+    const message = structuredClone(finalResponse);
+    message.usage.cost.totalFromProvider = value;
+    assert.deepEqual(validateAssistant(message), message);
+  }
+  for (const value of [0, 'false', null, {}]) {
+    const message = structuredClone(finalResponse);
+    message.usage.cost.totalFromProvider = value;
+    assert.throws(() => validateAssistant(message));
+  }
+  const message = structuredClone(finalResponse);
+  message.usage.cost.unknown = false;
+  assert.throws(() => validateAssistant(message));
+});
 
 const command = new URL('../prototypes/pi-stream.mjs', import.meta.url).pathname;
 const run = promisify(execFile);

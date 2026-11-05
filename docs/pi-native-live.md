@@ -5,7 +5,7 @@ The operator explicitly approves one live-native integration attempt after the s
 ## Contract
 
 - Opt-in `npm run test:pi-native -- --run`; default/help performs no credential, database or inference work.
-- Real controller admissions, native Pi Durable SQLite, real elapsed-time accounting and the dedicated Pi-managed Eitri profile. Installed ModelRuntime 1.4.0 remains external; project dependencies stay 1.3.0.
+- Real controller admissions, native Pi Durable SQLite, real elapsed-time accounting and the dedicated Pi-managed Eitri profile. Installed ModelRuntime remains external; originally 1.4.0, now reviewed/tested at **1.5.0** for the [bounded repair](pi-native-repair.md#pi-150-compatibility-and-verification). Project dependencies stay 1.3.0.
 - At most two explicit model requests and exactly one fixed `probe({})`, returning a random verification string. No shell, source edit, validation worker, assessment tool, Sentry/GitHub operation or publication. Only fixed synthetic issue metadata and the probe transcript are transmitted.
 - Pause from inside the admitted probe, verify its durable result and absence of the next model request; close/reopen the same controller store, then explicitly Continue with unchanged usage/attempt/repair state. The second model must echo the actual correlated result. Final parking and another reopen must not dispatch or replay work.
 - Each model helper has one request and a 60-second lifetime; the complete command has a 120-second child lifetime and 125-second launcher backstop. Existing controller deadlines/allowance remain authoritative. No automatic retries, compaction or billing fallback. Requested output tokens are not a server-enforced Codex ceiling.

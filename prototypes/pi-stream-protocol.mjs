@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { route } from './pi-stream-fixtures.ts';
 
-// Private offline subset shared by 1.3.0 and the reviewed 1.4.0 declarations.
+// Private reviewed 1.3.0/1.5.0 boundary, including optional cost provenance.
 // Unknown fields/modalities are errors, never silently stripped or cast across versions.
 const maxLine = 65_536;
 const maxBytes = 1_048_576;
@@ -97,8 +97,9 @@ function usage(v) {
     ['reasoning', 'cacheWrite1h'],
   );
   for (const key of Object.keys(v).filter((key) => key !== 'cost')) integer(v[key]);
-  fields(v.cost, ['input', 'output', 'cacheRead', 'cacheWrite', 'total']);
-  Object.values(v.cost).forEach(number);
+  fields(v.cost, ['input', 'output', 'cacheRead', 'cacheWrite', 'total'], ['totalFromProvider']);
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total']) number(v.cost[key]);
+  optional(v.cost, { totalFromProvider: boolean });
 }
 function assistant(v, partial = false) {
   fields(

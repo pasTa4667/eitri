@@ -11,7 +11,7 @@ import { JsonLines, StreamReceiver, encodeLine, makeRequest } from './pi-stream-
 export const sdkRoot = '/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent';
 export const observations = Object.freeze({
   status: 'offline-seam-pass',
-  sdkVersion: '1.4.0',
+  sdkVersion: '1.5.0',
   nativeTypesVersion: '1.3.0',
   requests: 2,
   refreshes: 1,

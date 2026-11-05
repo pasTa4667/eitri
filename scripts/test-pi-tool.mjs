@@ -23,43 +23,56 @@ import {
 } from '../prototypes/pi-native-live.mjs';
 import { validateNativeDiagnostic } from '../prototypes/pi-native-diagnostics.mjs';
 
+import {
+  runNativeLiveRepairProbe,
+  nativeLiveRepairResult,
+  nativeRepairProgress,
+} from '../prototypes/pi-native-repair.mjs';
+
+const repair = process.argv[2] === '--native-repair';
 const diagnosis = process.argv[2] === '--native-diagnosis';
 const workflow = diagnosis || process.argv[2] === '--native-workflow';
 const fixtureRead = process.argv[2] === '--native-read';
 const fixtureCheck = process.argv[2] === '--native-check';
-const needsWorker = fixtureCheck || workflow;
-const native = workflow || fixtureCheck || fixtureRead || process.argv[2] === '--native';
-const nativeFlag = diagnosis
-  ? '--native-diagnosis'
-  : workflow
-    ? '--native-workflow'
-    : fixtureCheck
-      ? '--native-check'
-      : fixtureRead
-        ? '--native-read'
-        : '--native';
-const expectedResult = diagnosis
-  ? nativeLiveDiagnosisResult
-  : workflow
-    ? nativeLiveWorkflowResult
-    : fixtureCheck
-      ? nativeLiveCheckResult
-      : fixtureRead
-        ? nativeLiveReadResult
-        : native
-          ? nativeLiveResult
-          : toolTurnResult;
-const commandName = diagnosis
-  ? 'test:pi-native-diagnosis'
-  : workflow
-    ? 'test:pi-native-workflow'
-    : fixtureCheck
-      ? 'test:pi-native-check'
-      : fixtureRead
-        ? 'test:pi-native-read'
-        : native
-          ? 'test:pi-native'
-          : 'test:pi-tool';
+const needsWorker = repair || fixtureCheck || workflow;
+const native = repair || workflow || fixtureCheck || fixtureRead || process.argv[2] === '--native';
+const nativeFlag = repair
+  ? '--native-repair'
+  : diagnosis
+    ? '--native-diagnosis'
+    : workflow
+      ? '--native-workflow'
+      : fixtureCheck
+        ? '--native-check'
+        : fixtureRead
+          ? '--native-read'
+          : '--native';
+const expectedResult = repair
+  ? nativeLiveRepairResult
+  : diagnosis
+    ? nativeLiveDiagnosisResult
+    : workflow
+      ? nativeLiveWorkflowResult
+      : fixtureCheck
+        ? nativeLiveCheckResult
+        : fixtureRead
+          ? nativeLiveReadResult
+          : native
+            ? nativeLiveResult
+            : toolTurnResult;
+const commandName = repair
+  ? 'test:pi-native-repair'
+  : diagnosis
+    ? 'test:pi-native-diagnosis'
+    : workflow
+      ? 'test:pi-native-workflow'
+      : fixtureCheck
+        ? 'test:pi-native-check'
+        : fixtureRead
+          ? 'test:pi-native-read'
+          : native
+            ? 'test:pi-native'
+            : 'test:pi-tool';
 const failure = {
   scope: expectedResult.scope,
   verdict: 'sign-in-required',
@@ -73,20 +86,22 @@ async function probe() {
   process.on('SIGTERM', cancel);
   // Standalone mode owns auth here; native mode's sole-auth helpers exit on IPC disconnect.
   // Hard interruption may lose the login. No success or automatic retry follows.
-  const timer = setTimeout(() => process.exit(1), 120_000);
+  const timer = setTimeout(() => process.exit(1), repair ? 240_000 : 120_000);
   try {
     await verifyInstalledSources();
     const result = native
       ? await (
-          diagnosis
-            ? runNativeLiveDiagnosisProbe
-            : workflow
-              ? runNativeLiveWorkflowProbe
-              : fixtureCheck
-                ? runNativeLiveCheckProbe
-                : fixtureRead
-                  ? runNativeLiveReadProbe
-                  : runNativeLiveProbe
+          repair
+            ? runNativeLiveRepairProbe
+            : diagnosis
+              ? runNativeLiveDiagnosisProbe
+              : workflow
+                ? runNativeLiveWorkflowProbe
+                : fixtureCheck
+                  ? runNativeLiveCheckProbe
+                  : fixtureRead
+                    ? runNativeLiveReadProbe
+                    : runNativeLiveProbe
         )({
           directory: process.cwd(),
           profileHome: process.env.EITRI_PI_TOOL_HOME,
@@ -156,7 +171,7 @@ async function launch() {
       failed = true;
       child.kill('SIGKILL');
     };
-    const timer = setTimeout(cancel, 125_000);
+    const timer = setTimeout(cancel, repair ? 245_000 : 125_000);
     process.on('SIGINT', cancel);
     process.on('SIGTERM', cancel);
     try {
@@ -177,9 +192,11 @@ async function launch() {
               } else if (Object.hasOwn(frame, 'progress')) {
                 assert.equal(diagnosticCount, 0);
                 const expected = (
-                  workflow
-                    ? ['model', 'tool', 'model', 'tool', 'model']
-                    : ['model', 'tool', 'model']
+                  repair
+                    ? nativeRepairProgress
+                    : workflow
+                      ? ['model', 'tool', 'model', 'tool', 'model']
+                      : ['model', 'tool', 'model']
                 )[progressCount++];
                 assert.ok(expected);
                 assert.deepEqual(frame, { progress: expected });
@@ -187,11 +204,13 @@ async function launch() {
                   2,
                   expected === 'model'
                     ? 'Pi model request (streaming).\n'
-                    : fixtureCheck || (workflow && progressCount === 4)
-                      ? 'Fixed protected fixture check executed.\n'
-                      : fixtureRead || workflow
-                        ? 'Fixed fixture read executed.\n'
-                        : 'Fixed probe tool executed.\n',
+                    : repair
+                      ? 'Fixed managed repair tool completed.\n'
+                      : fixtureCheck || (workflow && progressCount === 4)
+                        ? 'Fixed protected fixture check executed.\n'
+                        : fixtureRead || workflow
+                          ? 'Fixed fixture read executed.\n'
+                          : 'Fixed probe tool executed.\n',
                 );
               } else {
                 assert.ok(
@@ -218,12 +237,15 @@ async function launch() {
         !failed &&
           exit.signal === null &&
           exit.code === 0 &&
-          progressCount === (workflow ? 5 : 3) &&
+          progressCount === (repair ? nativeRepairProgress.length : workflow ? 5 : 3) &&
           diagnosticCount === 0,
       );
       assert.deepEqual(terminal, expectedResult);
-      if (diagnosis)
-        writeSync(2, `Diagnosis saved in private native store: ${join(home, 'native')}.\n`);
+      if (diagnosis || repair)
+        writeSync(
+          2,
+          `${repair ? 'Repair' : 'Diagnosis'} saved in private native store: ${join(home, 'native')}.\n`,
+        );
       return { ...expectedResult };
     } finally {
       clearTimeout(timer);
@@ -234,7 +256,7 @@ async function launch() {
     // Delivery probes remove only an empty home. Diagnosis retains its authoritative store;
     // failures in either mode retain private data without retry or automatic recovery.
     await rmdir(home).catch((error) => {
-      if (!diagnosis || error.code !== 'ENOTEMPTY') throw error;
+      if ((!diagnosis && !repair) || error.code !== 'ENOTEMPTY') throw error;
     });
   }
 }
@@ -243,7 +265,7 @@ const args = process.argv.slice(native ? 3 : 2);
 if (args.length === 0 || (args.length === 1 && args[0] === '--help')) {
   writeSync(
     1,
-    `Usage: npm run ${commandName} -- --run\n${diagnosis ? 'Three bounded genuine Pi streams: fixed source read, protected baseline recipe, then a saved JSON diagnosis/proposed fix (no edits; private probe store retained)' : workflow ? 'Three bounded genuine Pi streams, one fixed read_fixture({}) (uploads only src/lib/errors.js) then one protected run_check({kind:"baseline"}) recipe (no edits)' : `Two bounded genuine Pi streams and one fixed ${fixtureCheck ? 'run_check({kind:"baseline"}) protected unit/build/browser recipe (no source upload or edits)' : fixtureRead ? 'read_fixture({}) tool (uploads only src/lib/errors.js)' : 'side-effect-free tool'}`}${native ? ' through the real native controller/SQLite lifecycle' : ''}. No production dispatch.\n`,
+    `Usage: npm run ${commandName} -- --run\n${repair ? 'Seven bounded genuine Pi streams: fixed triage/read/baseline/proposal/reviewed edit/candidate check/acknowledgement (managed workspace only; private store retained)' : diagnosis ? 'Three bounded genuine Pi streams: fixed source read, protected baseline recipe, then a saved JSON diagnosis/proposed fix (no edits; private probe store retained)' : workflow ? 'Three bounded genuine Pi streams, one fixed read_fixture({}) (uploads only src/lib/errors.js) then one protected run_check({kind:"baseline"}) recipe (no edits)' : `Two bounded genuine Pi streams and one fixed ${fixtureCheck ? 'run_check({kind:"baseline"}) protected unit/build/browser recipe (no source upload or edits)' : fixtureRead ? 'read_fixture({}) tool (uploads only src/lib/errors.js)' : 'side-effect-free tool'}`}${native ? ' through the real native controller/SQLite lifecycle' : ''}. No production dispatch.\n`,
   );
 } else if (args.length !== 1 || args[0] !== '--run' || process.platform !== 'darwin') {
   writeSync(2, `Usage: npm run ${commandName} -- --run (macOS only)\n`);
