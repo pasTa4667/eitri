@@ -1,0 +1,75 @@
+{
+  "command": "npm run --silent test:pi-native-repair -- --run",
+  "installedPiVersion": "1.5.0",
+  "projectPiVersion": "1.3.0",
+  "sourceCommit": "e5b8a73101a6ac3862f6af3989c7a6ab38f97b16",
+  "started": "2026-11-05T20:09:45.731Z",
+  "ended": "2026-11-05T20:11:30.882Z",
+  "exitCode": 0,
+  "signal": null,
+  "stdout": {
+    "scope": "dedicated-pi-native-repair",
+    "verdict": "native-repair-pass",
+    "provider": "openai-codex",
+    "model": "gpt-6.1-sol",
+    "requests": 7,
+    "toolExecutions": 6,
+    "sourceEdits": 1,
+    "scriptedPatch": true,
+    "protectedChecks": 2,
+    "resultVerified": true,
+    "paused": true,
+    "reopened": true,
+    "budgetPreserved": true,
+    "disposed": true
+  },
+  "progressMarkers": [
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model"
+  ],
+  "failureStage": null,
+  "nativeStoreRetained": true,
+  "sourceHashesUnchanged": true,
+  "sourceHashCount": 254,
+  "fixtureCaptureDigestBefore": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureCaptureDigestAfter": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureUnchanged": true,
+  "operatorAuthorization": "Explicit yes to the bounded managed-workspace reviewed profile-name repair, protected checks, review, one genuine attempt and a stop; explicit follow-up approval to test installed Pi 1.5.0. No original-checkout edits, publication or production dispatch.",
+  "verification": {
+    "repairFast": {
+      "passed": 30,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
+    "full": {
+      "command": "npm run verify:all",
+      "nodePassed": 2441,
+      "rustPassed": 30,
+      "failed": 0,
+      "skippedOrIgnored": 0,
+      "exitCode": 0
+    },
+    "actualDockerSyntheticInference": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  },
+  "limits": [
+    "The patch is a fixed reviewed controller recipe, not model-generated code. Success validates only the controlled profile-name candidate.",
+    "Only fixed source and public receipt metadata reach inference; no PNG, raw worker output or credentials. Checkpoint accounting is explicitly simulated, protected worker checks are real.",
+    "Successful managed candidate/checkpoints and native transcript are retained privately; OS temporary cleanup may remove them. No production retention claim.",
+    "No retry, sign-in, credential/lease repair, original-checkout edit, testing/publication phase advancement, hosted mutation, publication or production selection. M4 remains open."
+  ]
+}
