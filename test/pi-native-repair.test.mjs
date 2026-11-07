@@ -4,7 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { reviewedNativePatch, nativeRepairStep } from '../prototypes/pi-native-repair-policy.mjs';
 import { checksum } from '../src/artifacts.ts';
-import { nativeLiveRepairResult } from '../prototypes/pi-native-repair.mjs';
+import {
+  nativeLiveRepairResult,
+  nativeLiveTestingResult,
+} from '../prototypes/pi-native-repair.mjs';
+import {
+  nativeTestingEvidence,
+  validateNativeTestingAssessment,
+} from '../prototypes/pi-native-testing.mjs';
 
 const sourcePath = 'src/lib/errors.js';
 const baselineSource = `// Small helpers that deliberately fail, so each page has a real code path to crash.
@@ -270,6 +277,162 @@ for (const fault of [
     assert.throws(() => nativeRepairStep(input, caseId));
   });
 
+function testingAssessment() {
+  const { caseId, input } = completeHistory();
+  const evidence = nativeTestingEvidence(input, caseId);
+  const value = {
+    version: 1,
+    status: 'assessment-only',
+    ...evidence,
+    checkpointSimulated: true,
+    publicationReady: false,
+    summary: 'Protected baseline reproduced the defect; the reviewed candidate passed Ω.',
+    limitations: ['Fixed scenario only; checkpoint accounting is simulated; no publication gate.'],
+  };
+  return { caseId, input, evidence, value };
+}
+
+test('testing assessment binds both real receipts, source identities, candidate and artifacts', () => {
+  const { input, evidence, value } = testingAssessment();
+  const results = input.messages.filter((m) => m.role === 'toolResult');
+  const baseline = JSON.parse(results[2].content[0].text);
+  const checkpoint = JSON.parse(results[4].content[0].text);
+  const candidate = JSON.parse(results[5].content[0].text);
+  assert.deepEqual(evidence, {
+    caseId: baseline.caseId,
+    baselineSourceSha256: checksum(Buffer.from(baselineSource)),
+    candidateSourceSha256: '53b49f629b4d6eededda418a888a5f3004815adbf7bd003ed8e5729f0f76c791',
+    baselineRevision: baseline.candidate,
+    candidateRevision: candidate.candidate,
+    configuration: baseline.configuration,
+    baselineReceiptId: baseline.id,
+    checkpointReceiptId: checkpoint.id,
+    candidateReceiptId: candidate.id,
+    baselineArtifactIds: baseline.artifacts,
+    candidateArtifactIds: candidate.artifacts,
+  });
+  assert.deepEqual(validateNativeTestingAssessment(JSON.stringify(value), evidence), value);
+  evidence.candidateArtifactIds.push(randomUUID());
+  assert.equal(candidate.artifacts.length, 1);
+});
+
+for (const key of [
+  'caseId',
+  'baselineSourceSha256',
+  'candidateSourceSha256',
+  'baselineRevision',
+  'candidateRevision',
+  'configuration',
+  'baselineReceiptId',
+  'checkpointReceiptId',
+  'candidateReceiptId',
+  'baselineArtifactIds',
+  'candidateArtifactIds',
+])
+  test(`testing assessment refuses stale ${key}`, () => {
+    const { evidence, value } = testingAssessment();
+    value[key] = Array.isArray(value[key]) ? [randomUUID()] : 'wrong';
+    assert.throws(() => validateNativeTestingAssessment(JSON.stringify(value), evidence));
+  });
+
+for (const [name, change] of [
+  [
+    'extra field',
+    (v) => {
+      v.command = 'private-shell';
+    },
+  ],
+  [
+    'missing field',
+    (v) => {
+      delete v.limitations;
+    },
+  ],
+  [
+    'wrong version',
+    (v) => {
+      v.version = 2;
+    },
+  ],
+  [
+    'phase authority',
+    (v) => {
+      v.status = 'testing-complete';
+    },
+  ],
+  [
+    'publication claim',
+    (v) => {
+      v.publicationReady = true;
+    },
+  ],
+  [
+    'real checkpoint claim',
+    (v) => {
+      v.checkpointSimulated = false;
+    },
+  ],
+  [
+    'blank summary',
+    (v) => {
+      v.summary = '  ';
+    },
+  ],
+  [
+    'oversize summary',
+    (v) => {
+      v.summary = 'Ω'.repeat(1001);
+    },
+  ],
+  [
+    'control character',
+    (v) => {
+      v.summary = 'bad\u0000data';
+    },
+  ],
+  [
+    'missing limitations',
+    (v) => {
+      v.limitations = [];
+    },
+  ],
+  [
+    'too many limitations',
+    (v) => {
+      v.limitations = Array(7).fill('limit');
+    },
+  ],
+  [
+    'oversize limitation',
+    (v) => {
+      v.limitations = ['Ω'.repeat(257)];
+    },
+  ],
+  [
+    'nontext limitation',
+    (v) => {
+      v.limitations = [42];
+    },
+  ],
+])
+  test(`testing assessment refuses ${name}`, () => {
+    const { evidence, value } = testingAssessment();
+    change(value);
+    assert.throws(() => validateNativeTestingAssessment(JSON.stringify(value), evidence));
+  });
+
+test('testing assessment rejects incomplete history, failed candidate and unbounded/malformed JSON', () => {
+  const { caseId, input, evidence } = testingAssessment();
+  assert.throws(() => nativeTestingEvidence({ messages: input.messages.slice(0, -2) }, caseId));
+  const last = input.messages.at(-1);
+  const candidate = JSON.parse(last.content[0].text);
+  candidate.passed = false;
+  last.content[0].text = JSON.stringify(candidate);
+  assert.throws(() => nativeTestingEvidence(input, caseId));
+  for (const text of ['null', '[]', '{}', 'not-json', ' '.repeat(16385)])
+    assert.throws(() => validateNativeTestingAssessment(text, evidence));
+});
+
 for (const scenario of [
   'launcher',
   'launcher-private',
@@ -277,52 +440,56 @@ for (const scenario of [
   'launcher-nonzero',
   'launcher-diagnostic-success',
 ])
-  test(`repair launcher ${scenario} validates completion and retains only a successful store path`, () => {
-    const result = spawnSync(
-      process.execPath,
-      [
-        '--import',
-        new URL(`./fixtures/pi-tool-preload.mjs?scenario=${scenario}`, import.meta.url).href,
-        'scripts/test-pi-tool.mjs',
-        '--native-repair',
-        '--run',
-      ],
-      {
-        encoding: 'utf8',
-        timeout: 15000,
-        stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
-        env: {
-          PATH: process.env.PATH,
-          OPENAI_API_KEY: 'private-ambient',
-          DOCKER_HOST: 'private-remote',
+  for (const mode of ['repair', 'testing'])
+    test(`${mode} launcher ${scenario} validates completion and retains only a successful store path`, () => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          new URL(`./fixtures/pi-tool-preload.mjs?scenario=${scenario}`, import.meta.url).href,
+          'scripts/test-pi-tool.mjs',
+          `--native-${mode}`,
+          '--run',
+        ],
+        {
+          encoding: 'utf8',
+          timeout: 15000,
+          stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+          env: {
+            PATH: process.env.PATH,
+            OPENAI_API_KEY: 'private-ambient',
+            DOCKER_HOST: 'private-remote',
+          },
         },
-      },
-    );
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, scenario === 'launcher' ? 0 : 1);
-    assert.doesNotMatch(result.stdout + result.stderr, /private-|AssertionError|private-command/);
-    assert.deepEqual(
-      JSON.parse(result.stdout),
-      scenario === 'launcher'
-        ? nativeLiveRepairResult
-        : { scope: 'dedicated-pi-native-repair', verdict: 'sign-in-required' },
-    );
-    if (scenario === 'launcher')
-      assert.match(
-        result.stderr,
-        /Repair saved in private native store: .*eitri-pi-tool-[^/]+\/native\./,
       );
-    else assert.doesNotMatch(result.stderr, /Repair saved/);
-  });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, scenario === 'launcher' ? 0 : 1);
+      assert.doesNotMatch(result.stdout + result.stderr, /private-|AssertionError|private-command/);
+      assert.deepEqual(
+        JSON.parse(result.stdout),
+        scenario === 'launcher'
+          ? mode === 'testing'
+            ? nativeLiveTestingResult
+            : nativeLiveRepairResult
+          : { scope: `dedicated-pi-native-${mode}`, verdict: 'sign-in-required' },
+      );
+      if (scenario === 'launcher')
+        assert.match(
+          result.stderr,
+          /(?:Repair|Testing assessment) saved in private native store: .*eitri-pi-tool-[^/]+\/native\./,
+        );
+      else assert.doesNotMatch(result.stderr, /(?:Repair|Testing assessment) saved/);
+    });
 
 for (const args of [[], ['--help'], ['--run', '--extra']])
-  test(`repair command ${JSON.stringify(args)} requires exact opt-in`, () => {
-    const result = spawnSync(
-      process.execPath,
-      ['scripts/test-pi-tool.mjs', '--native-repair', ...args],
-      { encoding: 'utf8', timeout: 10000, env: { PATH: process.env.PATH } },
-    );
-    assert.equal(result.status, args.length === 2 ? 1 : 0);
-    assert.match(result.stdout + result.stderr, /Usage: npm run test:pi-native-repair/);
-    assert.doesNotMatch(result.stdout, /native-repair-pass/);
-  });
+  for (const mode of ['repair', 'testing'])
+    test(`${mode} command ${JSON.stringify(args)} requires exact opt-in`, () => {
+      const result = spawnSync(
+        process.execPath,
+        ['scripts/test-pi-tool.mjs', `--native-${mode}`, ...args],
+        { encoding: 'utf8', timeout: 10000, env: { PATH: process.env.PATH } },
+      );
+      assert.equal(result.status, args.length === 2 ? 1 : 0);
+      assert.ok((result.stdout + result.stderr).includes(`Usage: npm run test:pi-native-${mode}`));
+      assert.doesNotMatch(result.stdout, /native-(repair|testing)-pass/);
+    });

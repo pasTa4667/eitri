@@ -11,6 +11,7 @@ import { reconcileNativeResources } from './pi-native-resources.mjs';
 import { nativeReadResult } from './pi-native-read.mjs';
 import { prepareNativeCheck, consumeNativeCheck, verifyNativeCheck } from './pi-native-check.mjs';
 import { reviewedNativePatch, nativeRepairStep } from './pi-native-repair-policy.mjs';
+import { nativeTestingEvidence, validateNativeTestingAssessment } from './pi-native-testing.mjs';
 import { applicationVariant } from '../scripts/profile-reconciliation/application.mjs';
 
 export const nativeLiveRepairResult = Object.freeze({
@@ -29,6 +30,18 @@ export const nativeLiveRepairResult = Object.freeze({
   budgetPreserved: true,
   disposed: true,
 });
+export const nativeLiveTestingResult = Object.freeze({
+  ...nativeLiveRepairResult,
+  scope: 'dedicated-pi-native-testing',
+  verdict: 'native-testing-pass',
+  testingAssessmentSaved: true,
+  assessmentOnly: true,
+});
+
+export function runNativeLiveTestingProbe(options) {
+  return runNativeLiveRepairProbe({ ...options, testingAssessment: true });
+}
+
 export const nativeRepairProgress = Object.freeze([
   'model',
   'model',
@@ -89,7 +102,9 @@ export async function runNativeLiveRepairProbe({
   onSpawn,
   fixtureDirectory,
   stream = streamNativeLiveProbe,
+  testingAssessment = false,
 }) {
+  assert.equal(typeof testingAssessment, 'boolean');
   signal?.throwIfAborted();
   assert.deepEqual(await readdir(directory), []);
   const store = join(directory, 'native');
@@ -137,7 +152,12 @@ export async function runNativeLiveRepairProbe({
         id,
         requests,
         (request, opts) =>
-          stream(request, { ...opts, fixture: 'repair-fixture', profileHome, onDiagnostic }),
+          stream(request, {
+            ...opts,
+            fixture: testingAssessment ? 'testing-fixture' : 'repair-fixture',
+            profileHome,
+            onDiagnostic,
+          }),
         {
           before: (request) => {
             check();
@@ -266,15 +286,33 @@ export async function runNativeLiveRepairProbe({
       .filter((m) => m.role === 'assistant');
     assert.equal(assistants.length, 7);
     assert.equal(assistants.at(-1).stopReason, 'stop');
-    assert.equal(
-      assistants
-        .at(-1)
-        .content.filter((b) => b.type === 'text')
-        .map((b) => b.text)
-        .join('')
-        .trim(),
-      step.expectedReply,
-    );
+    const finalText = assistants
+      .at(-1)
+      .content.filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('')
+      .trim();
+    if (testingAssessment) {
+      const assessment = validateNativeTestingAssessment(
+        finalText,
+        nativeTestingEvidence(requests.at(-1).context, caseId),
+      );
+      assert.equal(assessment.baselineRevision, done.case.base);
+      assert.equal(assessment.candidateRevision, done.case.candidate);
+      for (const [kind, prefix] of [
+        ['baseline', 'baseline'],
+        ['browser', 'candidate'],
+      ]) {
+        const receipt = done.checks.find((c) => c.kind === kind);
+        assert.equal(assessment[`${prefix}ReceiptId`], receipt.id);
+        assert.equal(assessment.configuration, receipt.configuration);
+        assert.deepEqual(assessment[`${prefix}ArtifactIds`], receipt.artifacts);
+      }
+      assert.equal(
+        assessment.checkpointReceiptId,
+        done.checks.find((c) => c.kind === 'checkpoint').id,
+      );
+    } else assert.equal(finalText, step.expectedReply);
     assert.equal(done.checks.length, 3);
     assert.equal(done.artifacts.length, 2);
     assert.equal(done.checks.find((c) => c.kind === 'checkpoint').simulated, true);
@@ -299,5 +337,5 @@ export async function runNativeLiveRepairProbe({
     signal?.removeEventListener('abort', cancel);
     await controller?.close();
   }
-  return { ...nativeLiveRepairResult };
+  return { ...(testingAssessment ? nativeLiveTestingResult : nativeLiveRepairResult) };
 }

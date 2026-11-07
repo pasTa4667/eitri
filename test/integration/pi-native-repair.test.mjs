@@ -10,14 +10,27 @@ import {
   runNativeLiveRepairProbe,
   nativeLiveRepairResult,
   nativeRepairProgress,
+  runNativeLiveTestingProbe,
+  nativeLiveTestingResult,
 } from '../../prototypes/pi-native-repair.mjs';
+import {
+  nativeTestingEvidence,
+  validateNativeTestingAssessment,
+} from '../../prototypes/pi-native-testing.mjs';
 import { streamNativeLiveProbe } from '../../prototypes/pi-native-stream.mjs';
 import { syntheticProfile } from '../helpers/pi-profile.mjs';
 
 if (process.env.EITRI_FROZEN_DOCKER_ACCEPTANCE !== '1')
   throw new Error('Requires explicit EITRI_FROZEN_DOCKER_ACCEPTANCE=1. No skips or substitutes.');
 
-for (const mode of ['success', 'bad-edit-call', 'bad-ack'])
+for (const mode of [
+  'success',
+  'bad-edit-call',
+  'bad-ack',
+  'testing',
+  'testing-stale',
+  'testing-tool',
+])
   test(`native reviewed repair / real Docker: ${mode}`, { timeout: 245000 }, async (t) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'eitri-native-repair-test-')));
     t.diagnostic(`Private test store: ${directory}`);
@@ -41,11 +54,13 @@ for (const mode of ['success', 'bad-edit-call', 'bad-ack'])
         },
       }),
     );
+    const testing = mode.startsWith('testing');
+    const success = mode === 'success' || mode === 'testing';
     const requests = [],
       progress = [],
       helpers = [],
       diagnostics = [];
-    const pending = runNativeLiveRepairProbe({
+    const pending = (testing ? runNativeLiveTestingProbe : runNativeLiveRepairProbe)({
       directory,
       fixtureDirectory,
       onProgress: (v) => progress.push(v),
@@ -57,7 +72,7 @@ for (const mode of ['success', 'bad-edit-call', 'bad-ack'])
           ...options,
           profileHome: p.home,
           preload: new URL(
-            `../fixtures/pi-repair-preload.mjs?scenario=${mode === 'bad-edit-call' && requests.length === 5 ? 'bad-arguments' : mode === 'bad-ack' && requests.length === 7 ? 'bad-ack' : 'success'}`,
+            `../fixtures/pi-repair-preload.mjs?scenario=${mode === 'bad-edit-call' && requests.length === 5 ? 'bad-arguments' : mode === 'bad-ack' && requests.length === 7 ? 'bad-ack' : mode === 'testing-stale' && requests.length === 7 ? 'assessment-stale' : mode === 'testing-tool' && requests.length === 7 ? 'assessment-tool' : 'success'}`,
             import.meta.url,
           ),
         });
@@ -73,8 +88,8 @@ for (const mode of ['success', 'bad-edit-call', 'bad-ack'])
         }),
       ),
     );
-    if (mode === 'success') {
-      assert.deepEqual(await pending, nativeLiveRepairResult);
+    if (success) {
+      assert.deepEqual(await pending, testing ? nativeLiveTestingResult : nativeLiveRepairResult);
       assert.deepEqual(progress, nativeRepairProgress);
       assert.deepEqual(diagnostics, []);
       assert.equal(requests.length, 7);
@@ -112,6 +127,37 @@ for (const mode of ['success', 'bad-edit-call', 'bad-ack'])
       assert.equal(candidate.provenance.outcome, 'candidate-passed');
       assert.equal(candidate.candidate, c.candidate);
       assert.notEqual(check.candidate, candidate.candidate);
+    }
+    if (testing) {
+      const id = requests[0].caseId;
+      const native = new DatabaseSync(join(directory, 'native/cases', id, 'session.sqlite'), {
+        readOnly: true,
+      });
+      let assistants;
+      try {
+        assistants = native
+          .prepare('SELECT record FROM entries ORDER BY commit_seq, id')
+          .all()
+          .flatMap((row) => JSON.parse(row.record).model ?? [])
+          .filter((m) => m.role === 'assistant' && m.stopReason === 'stop');
+      } finally {
+        native.close();
+      }
+      assert.equal(assistants.length, success ? 1 : 0);
+      if (success) {
+        const text = assistants[0].content
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text)
+          .join('');
+        const value = validateNativeTestingAssessment(
+          text,
+          nativeTestingEvidence(requests.at(-1).context, id),
+        );
+        assert.match(value.summary, /candidate passed Ω/);
+        assert.equal(value.candidateRevision, c.candidate);
+        assert.equal(value.publicationReady, false);
+        assert.equal((await lstat(join(directory, 'native'))).mode & 0o777, 0o700);
+      }
     }
     assert.equal(
       (await captureFixtureApplicationInput(fixtureDirectory)).captureDigest,

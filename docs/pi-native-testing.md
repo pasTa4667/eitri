@@ -1,0 +1,23 @@
+# Bounded native testing assessment
+
+## Approved scope
+
+The operator approves the next managed-repair slice: an evidence-bound testing assessment, tests, five-axis review, one bounded genuine attempt, then a stop. `npm run test:pi-native-testing -- --run` reuses the reviewed repair's seven-request/six-tool sequence and two protected recipes. Its final tool-free request replaces receipt acknowledgement with bounded JSON saved in the private native transcript. It does not reopen the previous private case or edit the original checkout.
+
+The assessment binds case, baseline/candidate revisions and source digests, validation configuration, baseline/checkpoint/candidate receipt IDs and both real receipts' artifact IDs. Exact keys, fixed assessment-only status, simulated-checkpoint disclosure and `publicationReady: false` are required; bounded summary and limitations remain model judgments. Validate before successful terminal delivery and from persisted messages; independently verify actual consumed histories, PNGs and source transfers. No fabricated unit/build/regression receipts or testing/publication phase advancement: the case stays implementation/Needs attention with its candidate. This is assessment persistence, not full testing-gate acceptance or semantic certification.
+
+Retain the repair's four Pause/close/reopen/Continue boundaries, final no-redispatch reopen, exact accounting, 240-second active allowance, 235-second harness deadline, 240-second child watchdog, 245-second launcher ceiling and 60-second action limits. Retain the private successful store; OS temporary cleanup is still a retention limit. No new auth flows, sign-in, automatic retries, arbitrary tools/patches/commands, dependency or worker-policy changes, hosted mutations, PR publication, deployment, production enablement or M4 acceptance.
+
+## Acceptance
+
+- [x] RED/GREEN tests cover schema, all evidence bindings, bounds and negative history.
+- [x] Existing repair behavior and launcher protocol remain compatible; opt-in is exact and effect-free help works.
+- [x] Actual-Docker/synthetic-inference success persists the exact assessment after closure; invalid assessment cannot gain a successful terminal. Original fixture, helpers, budgets and ownership checks remain intact.
+- [x] Full repository verification and five-axis review pass before the single genuine attempt.
+- [ ] Record the single attempt truthfully, without raw model text, private paths, credentials, worker output or PNG in Git, then stop regardless of outcome.
+
+## Implementation verification
+
+**34 added fast tests** bring the repair/assessment selection to **64 passing**; **204 focused native tests** pass. Actual-Docker/synthetic-inference composition passes **6/6**, including saved assessment/Unicode verification after harness closure and stale-candidate/extra-tool refusals before successful terminal delivery. The old repair success/wrong-edit/wrong-ack cases remain intact. No failures, cancellations or skips.
+
+`npm run verify:all` exits **0** with **2,475 Node and 30 Rust tests** passing, zero failed/cancelled/skipped Node tests or ignored Rust tests; lint, formatting, TypeScript/syntax and native compilation pass. Existing Rust dependency future-incompatibility notices remain. All **255 executable/dependency/test identities** match before/after verification. See the [five-axis author review](evidence/pi-runtime/native-testing-review.md); no independent-agent audit is claimed. Raw logs/identities remain under `.audit/native-testing/`. The single genuine attempt remains unspent at this implementation checkpoint.

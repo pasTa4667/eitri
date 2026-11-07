@@ -30,14 +30,48 @@ globalThis.fetch = async (url, options) => {
     assert.deepEqual(tools.at(-1).parameters.properties.kind.enum, [required.arguments.kind]);
   const outputs = body.input.filter((i) => i.type === 'function_call_output');
   const n = outputs.length;
-  const item = required
+  const testing = process.env.EITRI_PI_NATIVE_FIXTURE === 'testing-fixture';
+  let assessment;
+  if (testing && !required) {
+    assert.equal(n, 6);
+    const read = JSON.parse(outputs[1].output);
+    const baseline = JSON.parse(outputs[2].output);
+    const checkpoint = JSON.parse(outputs[4].output);
+    const candidate = JSON.parse(outputs[5].output);
+    assessment = {
+      version: 1,
+      status: 'assessment-only',
+      caseId: baseline.caseId,
+      baselineSourceSha256: read.sha256,
+      candidateSourceSha256: '53b49f629b4d6eededda418a888a5f3004815adbf7bd003ed8e5729f0f76c791',
+      baselineRevision: baseline.candidate,
+      candidateRevision: candidate.candidate,
+      configuration: candidate.configuration,
+      baselineReceiptId: baseline.id,
+      checkpointReceiptId: checkpoint.id,
+      candidateReceiptId: candidate.id,
+      baselineArtifactIds: baseline.artifacts,
+      candidateArtifactIds: candidate.artifacts,
+      checkpointSimulated: true,
+      publicationReady: false,
+      summary: 'Protected baseline reproduced the defect; the reviewed candidate passed Ω.',
+      limitations: ['Fixed recipe only; checkpoint accounting is simulated; no publication gate.'],
+    };
+    if (scenario === 'assessment-stale') assessment.candidateRevision = baseline.candidate;
+  }
+  const call =
+    required ??
+    (scenario === 'assessment-tool'
+      ? { name: 'run_check', arguments: { kind: 'browser' } }
+      : undefined);
+  const item = call
     ? {
         type: 'function_call',
         id: `fc_repair_${n}`,
         call_id: `call_repair_${n}`,
-        name: scenario === 'bad-tool' ? 'bash' : required.name,
+        name: scenario === 'bad-tool' ? 'bash' : call.name,
         arguments: JSON.stringify(
-          scenario === 'bad-arguments' ? { command: 'private-command' } : required.arguments,
+          scenario === 'bad-arguments' ? { command: 'private-command' } : call.arguments,
         ),
       }
     : {
@@ -48,11 +82,15 @@ globalThis.fetch = async (url, options) => {
           {
             type: 'output_text',
             text:
-              scenario === 'bad-ack' ? 'private-wrong-ack' : JSON.parse(outputs.at(-1).output).id,
+              scenario === 'bad-ack'
+                ? 'private-wrong-ack'
+                : assessment
+                  ? JSON.stringify(assessment)
+                  : JSON.parse(outputs.at(-1).output).id,
           },
         ],
       };
-  const tool = Boolean(required);
+  const tool = Boolean(call);
   const events = [
     { type: 'response.created', response: { id: 'synthetic-repair-response' } },
     {
