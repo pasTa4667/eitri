@@ -45,6 +45,21 @@ export const nativeFailureStages = Object.freeze([
   'profile-release',
   'transport',
   'cleanup',
+  'repair-prepare',
+  'repair-open',
+  'repair-model-admission',
+  'repair-model-stream',
+  'repair-native-settlement',
+  'repair-read',
+  'repair-baseline-check',
+  'repair-checkpoint',
+  'repair-candidate-check',
+  'repair-pause-verification',
+  'repair-evidence-verification',
+  'repair-reopen-verification',
+  'repair-continue',
+  'repair-final-verification',
+  'repair-close',
 ]);
 
 // Unknown/private event types stay generic: no provider-controlled string is echoed.

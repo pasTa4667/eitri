@@ -106,11 +106,13 @@ if (scenario.startsWith('launcher')) {
           failureStage:
             scenario === 'launcher-diagnostic-private'
               ? 'private-provider-text'
-              : scenario === 'launcher-diagnostic-event'
-                ? 'event-validation-toolcall_start'
-                : scenario === 'launcher-diagnostic-refresh'
-                  ? 'stream-refresh'
-                  : 'stream',
+              : scenario === 'launcher-diagnostic-repair'
+                ? 'repair-baseline-check'
+                : scenario === 'launcher-diagnostic-event'
+                  ? 'event-validation-toolcall_start'
+                  : scenario === 'launcher-diagnostic-refresh'
+                    ? 'stream-refresh'
+                    : 'stream',
           ...(scenario === 'launcher-diagnostic-extra' ? { detail: 'private-provider-text' } : {}),
         };
         child.stdout.emit('data', Buffer.from(`${JSON.stringify(frame)}\n`));

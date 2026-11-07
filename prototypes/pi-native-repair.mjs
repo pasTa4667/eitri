@@ -13,6 +13,7 @@ import { prepareNativeCheck, consumeNativeCheck, verifyNativeCheck } from './pi-
 import { reviewedNativePatch, nativeRepairStep } from './pi-native-repair-policy.mjs';
 import { nativeTestingEvidence, validateNativeTestingAssessment } from './pi-native-testing.mjs';
 import { applicationVariant } from '../scripts/profile-reconciliation/application.mjs';
+import { validateNativeDiagnostic } from './pi-native-diagnostics.mjs';
 
 export const nativeLiveRepairResult = Object.freeze({
   scope: 'dedicated-pi-native-repair',
@@ -93,17 +94,41 @@ export async function checkpointNativeRepair(request, source, configuration) {
   };
 }
 
-export async function runNativeLiveRepairProbe({
-  directory,
-  profileHome,
-  signal,
-  onProgress,
-  onDiagnostic,
-  onSpawn,
-  fixtureDirectory,
-  stream = streamNativeLiveProbe,
-  testingAssessment = false,
-}) {
+export async function runNativeLiveRepairProbe(options) {
+  let stage = 'repair-prepare',
+    failureStage;
+  const diagnostic = {
+    at(value) {
+      stage = value;
+    },
+    capture(value = stage) {
+      validateNativeDiagnostic({ failureStage: value });
+      failureStage ??= value;
+    },
+  };
+  try {
+    return await runRepair(options, diagnostic);
+  } catch (error) {
+    // Controller/tool errors may be absorbed into Needs attention. Capture them at their
+    // boundary and emit only once, after controller/helper drainage, without private data.
+    options.onDiagnostic?.(failureStage ?? stage);
+    throw error;
+  }
+}
+
+async function runRepair(
+  {
+    directory,
+    profileHome,
+    signal,
+    onProgress,
+    onSpawn,
+    fixtureDirectory,
+    stream = streamNativeLiveProbe,
+    testingAssessment = false,
+  },
+  diagnostic,
+) {
   assert.equal(typeof testingAssessment, 'boolean');
   signal?.throwIfAborted();
   assert.deepEqual(await readdir(directory), []);
@@ -151,51 +176,83 @@ export async function runNativeLiveRepairProbe({
         store,
         id,
         requests,
-        (request, opts) =>
-          stream(request, {
-            ...opts,
-            fixture: testingAssessment ? 'testing-fixture' : 'repair-fixture',
-            profileHome,
-            onDiagnostic,
-          }),
+        async (request, opts) => {
+          diagnostic.at('repair-model-stream');
+          try {
+            const result = await stream(request, {
+              ...opts,
+              fixture: testingAssessment ? 'testing-fixture' : 'repair-fixture',
+              profileHome,
+              onDiagnostic: (stage) => diagnostic.capture(stage),
+            });
+            diagnostic.at('repair-native-settlement');
+            return result;
+          } catch (error) {
+            diagnostic.capture();
+            throw error;
+          }
+        },
         {
           before: (request) => {
-            check();
-            assert.ok(requests.length <= 7);
-            nativeRepairStep(request.context, id);
-            onProgress?.('model');
+            diagnostic.at('repair-model-admission');
+            try {
+              check();
+              assert.ok(requests.length <= 7);
+              nativeRepairStep(request.context, id);
+              onProgress?.('model');
+            } catch (error) {
+              diagnostic.capture();
+              throw error;
+            }
           },
           onSpawn,
         },
       ),
     readFixture: async (id, actionSignal) => {
-      check();
-      actionSignal.throwIfAborted();
-      assert.equal(++readCount, 1);
-      assert.equal(requests.length, 2);
-      await pause(id);
-      return capturedRead;
+      diagnostic.at('repair-read');
+      try {
+        check();
+        actionSignal.throwIfAborted();
+        assert.equal(++readCount, 1);
+        assert.equal(requests.length, 2);
+        await pause(id);
+        return capturedRead;
+      } catch (error) {
+        diagnostic.capture();
+        throw error;
+      }
     },
     fault: (point, id) => {
       if (point === 'after-check-receipt') pause(id);
     },
     check: async (request, selected) => {
-      check();
-      assert.equal(request.kind, ['baseline', 'checkpoint', 'browser'][checkCount++]);
-      assert.equal(requests.length, [3, 5, 6][checkCount - 1]);
-      const result =
-        request.kind === 'checkpoint'
-          ? await checkpointNativeRepair(
-              request,
-              selected,
-              prepared.offlineWorkerJournal.configurationDigest,
-            )
-          : await consumeNativeCheck(request, selected, request.kind);
-      check();
-      return result;
+      const stage = ['repair-baseline-check', 'repair-checkpoint', 'repair-candidate-check'][
+        checkCount
+      ];
+      diagnostic.at(stage ?? 'repair-native-settlement');
+      try {
+        check();
+        assert.equal(request.kind, ['baseline', 'checkpoint', 'browser'][checkCount++]);
+        assert.equal(requests.length, [3, 5, 6][checkCount - 1]);
+        const result =
+          request.kind === 'checkpoint'
+            ? await checkpointNativeRepair(
+                request,
+                selected,
+                prepared.offlineWorkerJournal.configurationDigest,
+              )
+            : await consumeNativeCheck(request, selected, request.kind);
+        check();
+        diagnostic.at('repair-native-settlement');
+        return result;
+      } catch (error) {
+        diagnostic.capture();
+        throw error;
+      }
     },
   };
   const open = async () => {
+    diagnostic.at('repair-open');
     check();
     await reconcileNativeResources(store);
     controller = await Controller.open(options);
@@ -211,6 +268,7 @@ export async function runNativeLiveRepairProbe({
     }
   };
   const verify = async (selected) => {
+    diagnostic.at('repair-evidence-verification');
     const evidence = [];
     for (const kind of ['baseline', 'browser']) {
       const checks = selected.checks.filter((c) => c.kind === kind);
@@ -248,6 +306,7 @@ export async function runNativeLiveRepairProbe({
     for (const [i, count] of [2, 3, 5, 6].entries()) {
       const paused = await parked(caseId);
       assert.equal(paused.case.status, 'paused');
+      diagnostic.at('repair-pause-verification');
       await pauses[i];
       assert.equal(requests.length, count);
       assert.equal(readCount, 1);
@@ -256,8 +315,10 @@ export async function runNativeLiveRepairProbe({
       assert.ok(paused.case.usedMs >= previousUsed && paused.case.usedMs < 240000);
       previousUsed = paused.case.usedMs;
       const evidence = await verify(paused);
+      diagnostic.at('repair-close');
       await controller.close();
       await open();
+      diagnostic.at('repair-reopen-verification');
       const reopened = await view(caseId);
       assert.equal(reopened.case.status, 'paused');
       assert.deepEqual(counters(reopened), counters(paused));
@@ -266,6 +327,7 @@ export async function runNativeLiveRepairProbe({
       assert.deepEqual(reopened.artifacts, paused.artifacts);
       assert.deepEqual(await verify(reopened), evidence);
       assert.equal(requests.length, count);
+      diagnostic.at('repair-continue');
       await controller.command({
         requestId: randomUUID(),
         expectedControlVersion: reopened.case.version,
@@ -273,6 +335,7 @@ export async function runNativeLiveRepairProbe({
       });
     }
     const done = await parked(caseId);
+    diagnostic.at('repair-final-verification');
     assert.equal(done.case.status, 'needs-attention');
     assert.equal(done.case.reason, 'assessment-required');
     assert.equal(done.case.phase, 'implementation');
@@ -323,8 +386,10 @@ export async function runNativeLiveRepairProbe({
     assert.equal(done.case.repairs, 0);
     const evidence = await verify(done);
     assert.equal(evidence.length, 2);
+    diagnostic.at('repair-close');
     await controller.close();
     await open();
+    diagnostic.at('repair-reopen-verification');
     const final = await view(caseId);
     // Reopening fences stale execution by advancing the epoch, without redispatch.
     assert.equal(final.case.epoch, done.case.epoch + 1);
@@ -333,8 +398,12 @@ export async function runNativeLiveRepairProbe({
     assert.equal(requests.length, 7);
     assert.equal(checkCount, 3);
     check();
+  } catch (error) {
+    diagnostic.capture();
+    throw error;
   } finally {
     signal?.removeEventListener('abort', cancel);
+    diagnostic.at('repair-close');
     await controller?.close();
   }
   return { ...(testingAssessment ? nativeLiveTestingResult : nativeLiveRepairResult) };
