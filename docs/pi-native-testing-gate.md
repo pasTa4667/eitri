@@ -16,7 +16,7 @@ Retain four Pause/close/reopen/Continue boundaries, final no-redispatch reopen, 
 - [x] Real consumed report and PNG integrity are revalidated before gate use; existing control/deadline/pause checks remain on the mutation line.
 - [x] Actual-Docker/synthetic-inference verifies both assessments, publication parking, reopen/no redispatch, evidence, accounting, disposal and original fixture identity.
 - [x] Full verification and five-axis author review pass before committing implementation and spending the single genuine attempt.
-- [ ] Record that attempt truthfully and stop regardless of result.
+- [x] Record that attempt truthfully and stop regardless of result.
 
 ## Implementation verification
 
@@ -27,3 +27,11 @@ The standalone new real-Docker/synthetic gate case passes **1/1**. The broader m
 The initial full verification, run alongside that Docker matrix, records **2,519 Node passed / one cancelled** at the unchanged 30-second worker-acceptance diagnostic timeout, exit 1; Rust steps do not run. Focused unchanged-source reproduction passes **1/1** in about 11 seconds. Final full verification without the Docker matrix alongside it passes as above. No assertion, timeout, budget or threshold is weakened; contention is a possible explanation, not a proven root cause. Logs/status are retained under `.audit/native-testing-gate/`.
 
 The single genuine attempt remains unspent at this implementation checkpoint. Commit before it; retain private evidence and stop regardless of outcome.
+
+## Single genuine attempt — bounded acceptance
+
+On clean reviewed `7ad2040`, run `npm run --silent test:pi-native-testing-gate -- --run` **once**, **2026-11-07T19:34:27.562Z–19:36:14.502Z**. Exit **0**, **`native-testing-gate-pass`**, eight requests/eight fixed native tools, one reviewed managed edit, two protected real recipes and a real Git checkpoint. Both evidence-bound phase assessments persist; the controller admits implementation/testing completion from the same real baseline/checkpoint/candidate evidence and parks at publication/Needs attention (`publication-not-enabled`) without another model request. Four Pause/close/reopen/Continue boundaries, final no-redispatch reopen, actual receipt/history/PNG/source-transfer binding, exact allowance/counters and helper disposal pass.
+
+All **261 executable/dependency/test identities** and the original fixture capture remain unchanged. The successful native directory is mode 0700; its location stays only in `.audit/native-testing-gate/private-store.txt`. [Finite evidence](evidence/pi-runtime/native-testing-gate-actual.json) and the [updated five-axis author review](evidence/pi-runtime/native-testing-gate-review.md) record bounded acceptance. No private path, transcript, worker output, PNG or credential is committed.
+
+Stop here. The initial verification timeout, synthetic baseline infrastructure intermittency and historical genuine testing failure retain unknown exact causes; this live success does not diagnose them. No second attempt, sign-in/credential repair, previous private-case inspection, original-checkout edit, arbitrary code/recipe, hosted mutation, publication, deployment or production enablement. Prescribed phase assessments and one protected fixture suite do not certify semantic model judgment, complete coverage, publication readiness or M4 acceptance. Only documentation/evidence changes follow the verified implementation and attempt; no redundant executable rerun is claimed.

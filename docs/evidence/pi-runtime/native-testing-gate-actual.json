@@ -1,0 +1,90 @@
+{
+  "command": "npm run --silent test:pi-native-testing-gate -- --run",
+  "installedPiVersion": "1.5.0",
+  "projectPiVersion": "1.3.0",
+  "sourceCommit": "7ad204000363a4565623799510d40b11ba76ff2f",
+  "started": "2026-11-07T19:34:27.562Z",
+  "ended": "2026-11-07T19:36:14.502Z",
+  "exitCode": 0,
+  "signal": null,
+  "stdout": {
+    "scope": "dedicated-pi-native-testing-gate",
+    "verdict": "native-testing-gate-pass",
+    "provider": "openai-codex",
+    "model": "gpt-6.1-sol",
+    "requests": 8,
+    "toolExecutions": 8,
+    "sourceEdits": 1,
+    "scriptedPatch": true,
+    "protectedChecks": 2,
+    "resultVerified": true,
+    "paused": true,
+    "reopened": true,
+    "budgetPreserved": true,
+    "disposed": true,
+    "testingGateVerified": true,
+    "publicationEnabled": false
+  },
+  "progressMarkers": [
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model",
+    "model"
+  ],
+  "failureStage": null,
+  "nativeStoreRetained": true,
+  "testingGateVerified": true,
+  "sourceHashesUnchanged": true,
+  "sourceHashCount": 261,
+  "fixtureCaptureDigestBefore": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureCaptureDigestAfter": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureUnchanged": true,
+  "operatorAuthorization": "Explicit yes to controller-validated testing-gate integration for the frozen candidate, tests, five-axis review, one bounded genuine attempt and a stop. No publication or production enablement.",
+  "verification": {
+    "full": {
+      "command": "npm run verify:all",
+      "nodePassed": 2520,
+      "rustPassed": 30,
+      "exitCode": 0
+    },
+    "initialFullRun": {
+      "nodePassed": 2519,
+      "cancelled": 1,
+      "failed": 0,
+      "exitCode": 1,
+      "observation": "An existing worker-acceptance diagnostic test exceeded its unchanged 30-second timeout while the Docker matrix was also running. Focused unchanged-source reproduction passed 1/1; exact timeout cause unproven. Final full verification ran without the Docker matrix alongside it."
+    },
+    "actualDockerSyntheticInference": {
+      "initialMatrix": {
+        "passed": 6,
+        "failed": 1,
+        "skipped": 0,
+        "exitCode": 1
+      },
+      "focusedUnchangedSourceReproduction": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "exitCode": 0
+      },
+      "allSevenScenariosHavePassingObservations": true,
+      "greenFullInvocationClaimed": false,
+      "initialFailure": "Existing bad-ack scenario stopped in baseline infrastructure-failed/frozen-browser-check-failed, with no behavioral evidence and owned cleanup. Focused reproduction reached the expected result-validation rejection. Exact infrastructure cause unproven."
+    }
+  },
+  "limits": [
+    "Fixed reviewed managed-source repair and protected fixture-profile-v1 combined recipe only, not arbitrary model-generated code or complete coverage.",
+    "Controller validates real baseline/candidate execution, PNGs and Git/checkpoint bindings; no fabricated per-kind receipts. Phase assessments use prescribed evidence and a fixed bounded reason, not certified semantic judgment.",
+    "Successful testing parks at publication/Needs attention with publication-not-enabled before further model admission. No publication authority or production selection; case-level scripted disclosure remains.",
+    "Only fixed source and public receipt metadata reach inference; no PNG, raw worker output or credentials. Retained native source/transcript/evidence remain private and subject to OS temporary cleanup.",
+    "No retry, sign-in, credential/lease repair, previous private-case inspection, original-checkout edit, hosted mutation, publication, deployment or M4 acceptance. Stop after this attempt."
+  ]
+}

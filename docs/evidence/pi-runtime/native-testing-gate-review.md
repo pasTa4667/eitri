@@ -1,6 +1,6 @@
 # Five-axis author review — bounded native testing gate
 
-Scope: [approved contract](../../pi-native-testing-gate.md). Review covers the working diff from `c8b046b`; this is an author review, not an independent-agent/cross-model audit. The single genuine attempt is not yet spent at this checkpoint.
+Scope: [approved contract](../../pi-native-testing-gate.md). Review covers the working diff from `c8b046b`; this is an author review, not an independent-agent/cross-model audit. Implementation is committed at `7ad2040`; its single genuine attempt now passes as recorded below.
 
 ## Findings
 
@@ -24,6 +24,12 @@ No unresolved **Critical** or **Important** implementation finding in this bound
 - Actual-Docker/synthetic-inference new gate case: **1/1 passed**, real reports/PNGs/Git source, two saved assessments, publication parking, four Pause/reopen/Continue boundaries, final no-redispatch reopen, accounting and disposal.
 - Initial broader actual-Docker/synthetic matrix: **6/7 passed**, with the existing `bad-ack` case stopped in its baseline callback (`infrastructure-failed/frozen-browser-check-failed`, no behavioral evidence, owned cleanup). Inspect only that generated synthetic store. A focused unchanged-source reproduction passes **1/1**, reaching the expected `result-validation` rejection. All seven scenarios have passing observations; this is **not** a green full matrix invocation. The standalone new gate success and matrix gate success both pass.
 - Initial concurrent full verification: **2,519 Node passed, one cancelled** by the unchanged 30-second timeout in the existing worker-acceptance diagnostic test, exit 1; later Rust steps were not run. A focused unchanged-source reproduction passes **1/1** in about 11 seconds. No threshold/assertion change. Final full `npm run verify:all`, without the Docker matrix alongside it, exits **0**: **2,520 Node / 30 Rust passed**, no failures/cancellations/skips/ignored tests; lint, formatting, type/syntax checks and native compilation pass. Existing Rust dependency future-incompatibility notices remain. Exact causes of the initial timeout and infrastructure intermittency remain unproven.
+
+## Single genuine attempt
+
+The one approved command on clean `7ad2040`, **2026-11-07T19:34:27.562Z–19:36:14.502Z**, exits **0**, **`native-testing-gate-pass`**: eight requests/eight fixed tools, reviewed managed edit, two actual protected recipes, real Git checkpoint and both saved evidence-bound phase assessments. The controller parks at publication/Needs attention (`publication-not-enabled`) before further inference. Four Pause/reopen/Continue boundaries, final no-redispatch reopen, actual receipt/history/PNG/source binding, preserved accounting and disposal pass. All **261 executable/dependency/test identities** and the original fixture capture match before/after; the successful store is retained privately at mode 0700. [Finite evidence](native-testing-gate-actual.json) contains no private path, raw model/worker text, PNG or credential. No sign-in, auth repair or retry is performed.
+
+Accept only this bounded mechanical fixture/gate integration. Initial verification failures remain documented and undiagnosed; live success is not their root-cause diagnosis. No unresolved Critical/Important code finding within this contract. No independent-agent/cross-model assurance, semantic certification, publication readiness, production selection or M4 acceptance. Stop after this attempt; only documentation/evidence changes follow, with no redundant executable rerun.
 
 ## Limits
 
