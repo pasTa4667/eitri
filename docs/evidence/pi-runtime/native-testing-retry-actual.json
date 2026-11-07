@@ -1,0 +1,79 @@
+{
+  "command": "npm run --silent test:pi-native-testing -- --run",
+  "installedPiVersion": "1.5.0",
+  "projectPiVersion": "1.3.0",
+  "sourceCommit": "ae0c9c2bf412fbb4a2d939770fdd752989ce0a9a",
+  "started": "2026-11-07T18:16:17.974Z",
+  "ended": "2026-11-07T18:18:09.124Z",
+  "exitCode": 0,
+  "signal": null,
+  "stdout": {
+    "scope": "dedicated-pi-native-testing",
+    "verdict": "native-testing-pass",
+    "provider": "openai-codex",
+    "model": "gpt-6.1-sol",
+    "requests": 7,
+    "toolExecutions": 6,
+    "sourceEdits": 1,
+    "scriptedPatch": true,
+    "protectedChecks": 2,
+    "resultVerified": true,
+    "paused": true,
+    "reopened": true,
+    "budgetPreserved": true,
+    "disposed": true,
+    "testingAssessmentSaved": true,
+    "assessmentOnly": true
+  },
+  "progressMarkers": [
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model",
+    "model",
+    "tool",
+    "model",
+    "tool",
+    "model"
+  ],
+  "failureStage": null,
+  "nativeStoreRetained": true,
+  "sourceHashesUnchanged": true,
+  "sourceHashCount": 256,
+  "fixtureCaptureDigestBefore": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureCaptureDigestAfter": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureUnchanged": true,
+  "operatorAuthorization": "Explicit yes to one fresh bounded live testing-assessment attempt after the diagnostic slice, up to seven model requests and six fixed tools, review and a stop. No PR publication, deployment, production enablement or phase-gate bypass.",
+  "verification": {
+    "repairTestingAndDiagnosticsFocused": {
+      "passed": 73,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
+    "full": {
+      "reusedFrom": "ae0c9c2 verified diagnostic implementation; no subsequent executable changes",
+      "command": "npm run verify:all",
+      "nodePassed": 2484,
+      "rustPassed": 30,
+      "failed": 0,
+      "skippedOrIgnored": 0,
+      "exitCode": 0
+    },
+    "actualDockerSyntheticInference": {
+      "reusedFrom": "ae0c9c2 verified diagnostic implementation",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  },
+  "limits": [
+    "The patch is a fixed reviewed controller recipe, not model-generated code. Success validates only the controlled profile-name candidate and persistence/schema/evidence binding of its testing assessment, not semantic correctness or full testing-gate acceptance.",
+    "Only fixed source and public receipt metadata reach inference; no PNG, raw worker output or credentials. Checkpoint accounting is explicitly simulated, protected worker checks are real.",
+    "Successful managed candidate/checkpoints and native transcript are retained privately; OS temporary cleanup may remove them. No production retention claim.",
+    "No retry, sign-in, credential/lease repair, original-checkout edit, testing/publication phase advancement, hosted mutation, publication or production selection. M4 remains open."
+  ]
+}
