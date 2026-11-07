@@ -141,7 +141,10 @@ export type CheckExecution =
   | { type: 'cancelled' }
   | { type: 'uncertain' }
   | { type: 'cleanup-incomplete' };
-export type CheckCallbackResult = CheckExecution | Readonly<{ type: 'consumed-browser' }>;
+export type CheckCallbackResult =
+  | CheckExecution
+  | Readonly<{ type: 'consumed-browser' }>
+  | Readonly<{ type: 'workspace-checkpoint'; configuration: string }>;
 type CheckFields = {
   id: string;
   caseId: string;
@@ -176,7 +179,21 @@ export type RealBrowserCheck = CheckFields & {
   simulated: false;
   provenance: NativeBrowserProvenance;
 };
-export type Check = SimulatedCheck | RealBrowserCheck;
+export type RealCheckpointCheck = CheckFields & {
+  kind: 'checkpoint';
+  simulated: false;
+  provenance: Readonly<{
+    kind: 'workspace-checkpoint-v1';
+    parentRevision: string;
+    tree: string;
+    manifestDigest: string;
+    sequence: number;
+    requestId: string;
+    path: string;
+    sourceSha256: string;
+  }>;
+};
+export type Check = SimulatedCheck | RealBrowserCheck | RealCheckpointCheck;
 export type NativeRealCheckResult =
   | { type: 'recorded'; check: RealBrowserCheck }
   | {

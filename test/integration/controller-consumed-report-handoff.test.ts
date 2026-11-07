@@ -391,7 +391,8 @@ for (const scenario of scenarios)
       assert.equal(view.checks.length, 1);
       const check = view.checks[0];
       assert.equal(check.simulated, false);
-      if (check.simulated) return assert.fail('Real baseline receipt required');
+      if (check.simulated || check.kind !== 'baseline')
+        return assert.fail('Real baseline receipt required');
       const real: RealBrowserCheck = check;
       assert.equal(real.kind, 'baseline');
       assert.equal(real.caseId, id);

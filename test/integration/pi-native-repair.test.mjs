@@ -122,7 +122,13 @@ for (const mode of [
     if (mode !== 'bad-edit-call') {
       const checkpoint = JSON.parse(last[4].content[0].text);
       const candidate = JSON.parse(last[5].content[0].text);
-      assert.equal(checkpoint.simulated, true);
+      assert.equal(checkpoint.simulated, false);
+      assert.equal(checkpoint.provenance.kind, 'workspace-checkpoint-v1');
+      assert.equal(checkpoint.provenance.parentRevision, check.candidate);
+      assert.equal(
+        checkpoint.provenance.sourceSha256,
+        '53b49f629b4d6eededda418a888a5f3004815adbf7bd003ed8e5729f0f76c791',
+      );
       assert.equal(candidate.simulated, false);
       assert.equal(candidate.provenance.outcome, 'candidate-passed');
       assert.equal(candidate.candidate, c.candidate);
@@ -156,6 +162,7 @@ for (const mode of [
         assert.match(value.summary, /candidate passed Ω/);
         assert.equal(value.candidateRevision, c.candidate);
         assert.equal(value.publicationReady, false);
+        assert.equal(value.checkpointSimulated, false);
         assert.equal((await lstat(join(directory, 'native'))).mode & 0o777, 0o700);
       }
     }

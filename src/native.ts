@@ -30,6 +30,7 @@ import type {
   CheckExecution,
   ArtifactOutput,
   NativeRealCheckResult,
+  RealCheckpointCheck,
   Message,
 } from './domain.ts';
 import {
@@ -40,6 +41,7 @@ import {
   validateOutput,
 } from './artifacts.ts';
 
+import { validateCheckpointCheck } from './native-checkpoint.ts';
 import { admitFrozenBrowserConsumedReport } from './frozen-browser.ts';
 import type { FrozenBrowserConsumedReport } from './frozen-browser.ts';
 import {
@@ -58,6 +60,12 @@ import type {
 
 export type DispatchedCheckExecution =
   | CheckExecution
+  | Readonly<
+      { type: 'workspace-checkpoint' } & Pick<
+        RealCheckpointCheck,
+        'candidate' | 'configuration' | 'provenance'
+      >
+    >
   | Readonly<{ type: 'consumed-browser'; history: FrozenBrowserConsumedReport }>;
 
 export type ModelRoute = {
@@ -395,6 +403,27 @@ export class NativeCase {
                 const checkId = randomUUID();
                 const kind = args.kind as Check['kind'];
                 const result = await host.check(action, kind, signal);
+                if (result.type === 'workspace-checkpoint') {
+                  const check = validateCheckpointCheck({
+                    id: checkId,
+                    caseId: action.caseId,
+                    actionId: action.id,
+                    kind: 'checkpoint',
+                    candidate: result.candidate,
+                    configuration: result.configuration,
+                    provenance: structuredClone(result.provenance),
+                    passed: true,
+                    simulated: false,
+                    artifacts: [],
+                  });
+                  return native.serializePublication(() =>
+                    native.persistValidatedCheck(action, check, [], () => {
+                      native.assertOpen();
+                      signal.throwIfAborted();
+                      host.validateCheckAction(action);
+                    }),
+                  );
+                }
                 if (result.type === 'consumed-browser') {
                   const admission = await native.recordConsumedBrowserCheck(
                     action,
@@ -492,7 +521,11 @@ export class NativeCase {
     const checks: Check[] = [];
     if (
       storedChecks.reduce(
-        (sum, check) => sum + (check.simulated === false ? executionSize(check.execution) : 0),
+        (sum, check) =>
+          sum +
+          (check.simulated === false && check.kind !== 'checkpoint'
+            ? executionSize(check.execution)
+            : 0),
         0,
       ) > executionLimits.caseBytes
     )
@@ -508,6 +541,12 @@ export class NativeCase {
       if (id !== artifact.id) fail('invalid-artifact-document');
     }
     for (const [id, check] of Object.entries(value.checks)) {
+      if (check.simulated === false && check.kind === 'checkpoint') {
+        validateCheckpointCheck(check);
+        if (id !== check.id || check.caseId !== caseId) fail('invalid-checkpoint-receipt');
+        checks.push(check);
+        continue;
+      }
       if (check.simulated === false) {
         const projected = projectRealCheck(check);
         if (id !== check.id || check.caseId !== caseId) fail('invalid-check-receipt');
@@ -746,12 +785,13 @@ export class NativeCase {
     guard();
     if (existing.checks.some((item) => item.id === check.id || item.actionId === check.actionId))
       fail('duplicate-check-receipt');
-    if (check.simulated === false) {
+    if (check.simulated === false && check.kind !== 'checkpoint') {
       let bytes = executionSize(check.execution);
       await this.root.commit(async (tx) => {
         const doc = await tx.doc(Evidence, this.root.id);
         for (const item of Object.values(doc.checks))
-          if (item.simulated === false) bytes += executionSize(item.execution);
+          if (item.simulated === false && item.kind !== 'checkpoint')
+            bytes += executionSize(item.execution);
       }, context);
       guard();
       if (bytes > executionLimits.caseBytes) fail('check-execution-case-limit');
@@ -783,7 +823,8 @@ export class NativeCase {
       doc.checks[check.id] = check;
     }, context);
     guard();
-    const publicCheck = check.simulated ? check : projectRealCheck(check).check;
+    const publicCheck =
+      check.simulated || check.kind === 'checkpoint' ? check : projectRealCheck(check).check;
     await this.note(`check-${check.id}`, 'eitri.check', publicCheck);
     this.host.fault('after-check-receipt');
     guard();

@@ -184,7 +184,8 @@ for (const literal of ['A', 'B'] as const)
       );
       const candidate = view.checks[2];
       assert.equal(candidate.simulated, false);
-      if (candidate.simulated) return assert.fail('real candidate required');
+      if (candidate.simulated || candidate.kind !== 'browser')
+        return assert.fail('real candidate required');
       assert.equal(candidate.passed, literal === 'B');
       assert.equal(
         candidate.provenance.outcome,

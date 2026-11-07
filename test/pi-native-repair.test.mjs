@@ -147,9 +147,19 @@ function completeHistory() {
     configuration: baseline.configuration,
     kind: 'checkpoint',
     passed: true,
-    simulated: true,
+    simulated: false,
     artifacts: [],
     controlVersion: 12,
+    provenance: {
+      kind: 'workspace-checkpoint-v1',
+      parentRevision: baseline.candidate,
+      tree: 'e'.repeat(40),
+      manifestDigest: 'f'.repeat(64),
+      sequence: 1,
+      requestId: randomUUID(),
+      path: sourcePath,
+      sourceSha256: '53b49f629b4d6eededda418a888a5f3004815adbf7bd003ed8e5729f0f76c791',
+    },
   };
   const candidate = {
     ...baseline,
@@ -217,7 +227,9 @@ for (const fault of [
   'stale-proposal',
   'unreviewed-source',
   'fake-baseline',
-  'real-checkpoint',
+  'simulated-checkpoint',
+  'wrong-checkpoint-parent',
+  'wrong-checkpoint-source',
   'same-revision',
   'wrong-configuration',
   'stale-version',
@@ -246,9 +258,17 @@ for (const fault of [
       change(2, (r) => {
         r.simulated = true;
       });
-    if (fault === 'real-checkpoint')
+    if (fault === 'simulated-checkpoint')
       change(4, (r) => {
-        r.simulated = false;
+        r.simulated = true;
+      });
+    if (fault === 'wrong-checkpoint-parent')
+      change(4, (r) => {
+        r.provenance.parentRevision = 'e'.repeat(40);
+      });
+    if (fault === 'wrong-checkpoint-source')
+      change(4, (r) => {
+        r.provenance.sourceSha256 = 'e'.repeat(64);
       });
     if (fault === 'same-revision')
       change(4, (r) => {
@@ -284,10 +304,12 @@ function testingAssessment() {
     version: 1,
     status: 'assessment-only',
     ...evidence,
-    checkpointSimulated: true,
+    checkpointSimulated: false,
     publicationReady: false,
     summary: 'Protected baseline reproduced the defect; the reviewed candidate passed Ω.',
-    limitations: ['Fixed scenario only; checkpoint accounting is simulated; no publication gate.'],
+    limitations: [
+      'Fixed scenario only; a Git checkpoint is not a test result; no publication gate.',
+    ],
   };
   return { caseId, input, evidence, value };
 }
@@ -367,9 +389,9 @@ for (const [name, change] of [
     },
   ],
   [
-    'real checkpoint claim',
+    'simulated checkpoint claim',
     (v) => {
-      v.checkpointSimulated = false;
+      v.checkpointSimulated = true;
     },
   ],
   [

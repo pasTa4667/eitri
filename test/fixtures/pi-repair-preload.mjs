@@ -52,10 +52,12 @@ globalThis.fetch = async (url, options) => {
       candidateReceiptId: candidate.id,
       baselineArtifactIds: baseline.artifacts,
       candidateArtifactIds: candidate.artifacts,
-      checkpointSimulated: true,
+      checkpointSimulated: false,
       publicationReady: false,
       summary: 'Protected baseline reproduced the defect; the reviewed candidate passed Ω.',
-      limitations: ['Fixed recipe only; checkpoint accounting is simulated; no publication gate.'],
+      limitations: [
+        'Fixed recipe only; a real Git checkpoint is not a test result; no publication gate.',
+      ],
     };
     if (scenario === 'assessment-stale') assessment.candidateRevision = baseline.candidate;
   }

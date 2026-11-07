@@ -567,28 +567,28 @@ const storedMutations: [string, (doc: EvidenceDocument) => void][] = [
     'execution version',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated) Reflect.set(c.execution, 'version', 2);
+      if (!c.simulated && c.kind !== 'checkpoint') Reflect.set(c.execution, 'version', 2);
     },
   ],
   [
     'execution keys',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated) Reflect.set(c.execution, 'extra', 1);
+      if (!c.simulated && c.kind !== 'checkpoint') Reflect.set(c.execution, 'extra', 1);
     },
   ],
   [
     'anchor',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated) c.execution.anchor.action.epoch++;
+      if (!c.simulated && c.kind !== 'checkpoint') c.execution.anchor.action.epoch++;
     },
   ],
   [
     'report',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated)
+      if (!c.simulated && c.kind !== 'checkpoint')
         Reflect.set(c.execution.history.report.evidence!.provenance, 'finishedAt', 700);
     },
   ],
@@ -596,7 +596,7 @@ const storedMutations: [string, (doc: EvidenceDocument) => void][] = [
     'outcome',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated)
+      if (!c.simulated && c.kind !== 'checkpoint')
         Reflect.set(c.execution.history.report, 'outcome', { kind: 'candidate-failed' });
     },
   ],
@@ -610,7 +610,8 @@ const storedMutations: [string, (doc: EvidenceDocument) => void][] = [
     'anchor keys',
     (d) => {
       const c = Object.values(d.checks)[0];
-      if (!c.simulated) Reflect.set(c.execution.anchor, 'directory', '/untrusted');
+      if (!c.simulated && c.kind !== 'checkpoint')
+        Reflect.set(c.execution.anchor, 'directory', '/untrusted');
     },
   ],
   [
@@ -745,7 +746,7 @@ test('actual native durability at 32 MiB aggregate with four bounded complete ex
   const doc = await f.document();
   assert.equal(
     Object.values(doc.checks).reduce(
-      (n, c) => n + (c.simulated ? 0 : executionSize(c.execution)),
+      (n, c) => n + (c.simulated || c.kind === 'checkpoint' ? 0 : executionSize(c.execution)),
       0,
     ),
     32 * 1024 ** 2,
@@ -765,7 +766,7 @@ test('native document durably holds the 8 MiB plus 512 KiB envelope storage ceil
   await f.record();
   await f.mutate((doc) => {
     const c = Object.values(doc.checks)[0];
-    if (c.simulated) assert.fail('real');
+    if (c.simulated || c.kind === 'checkpoint') assert.fail('real browser');
     const engine = c.execution.history.report.evidence!.provenance.engine;
     engine.padding = '';
     engine.padding = 'x'.repeat(executionLimits.executionBytes - executionSize(c.execution));
@@ -778,12 +779,12 @@ test('native document durably holds the 8 MiB plus 512 KiB envelope storage ceil
   metadata.mock.restore();
   const doc = await f.document();
   const c = Object.values(doc.checks)[0];
-  if (c.simulated) assert.fail('real');
+  if (c.simulated || c.kind === 'checkpoint') assert.fail('real browser');
   assert.equal(executionSize(c.execution), 8912896);
   await assert.rejects(f.native.metadata(), /invalid-frozen-browser-admission/);
   await f.mutate((d) => {
     const stored = Object.values(d.checks)[0];
-    if (!stored.simulated)
+    if (!stored.simulated && stored.kind !== 'checkpoint')
       stored.execution.history.report.evidence!.provenance.engine.padding = `${stored.execution.history.report.evidence!.provenance.engine.padding}x`;
   });
   await assert.rejects(f.native.metadata(), /invalid-check-execution/);

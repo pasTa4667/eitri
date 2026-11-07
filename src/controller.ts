@@ -45,6 +45,7 @@ import { NativeCase } from './native.ts';
 import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
 import type { NativeExecutionAnchor } from './native-browser-check.ts';
 import { WorkerExecutionScope } from './worker-execution-scope.ts';
+import { checkpointEvidence } from './native-checkpoint.ts';
 import { ArtifactStore, artifactLimits, validateOutput } from './artifacts.ts';
 import {
   ControlError,
@@ -1585,6 +1586,7 @@ export class Controller {
   ): Promise<DispatchedCheckExecution> {
     let request: AdmittedCheckRequest;
     let source: OfflineActionWorkspace | undefined;
+    const edits: SavedReceipt[] = [];
     let live = true;
     let workerScope: WorkerExecutionScope | undefined;
     let callbackSettled = false;
@@ -1605,6 +1607,17 @@ export class Controller {
       if (!callback) return this.stopCheck(id, action, 'validation-not-configured');
       if (this.options.offlineWorkspace) {
         source = await this.selectActionSource(id, action, kind, signal, () => live);
+        if (kind === 'checkpoint') {
+          const selected = source;
+          source = Object.freeze({
+            ...selected,
+            edit: async (expected, input) => {
+              const receipt = await selected.edit(expected, input);
+              edits.push(structuredClone(receipt));
+              return receipt;
+            },
+          });
+        }
         allowance = this.checkAllowance(id, action, signal);
       }
       const { c, remainingMs } = allowance;
@@ -1800,6 +1813,38 @@ export class Controller {
       );
     }
     switch (execution.type) {
+      case 'workspace-checkpoint': {
+        try {
+          if (!source || kind !== 'checkpoint' || edits.length !== 1)
+            return fail('checkpoint-edit-required');
+          const selected = source.selection;
+          const evidence = await this.workspaceSerial(() =>
+            checkpointEvidence(
+              this.workspaces!,
+              this.binding(id).repositoryId,
+              selected,
+              edits[0],
+              execution.configuration,
+              signal,
+              () => {
+                const { c } = this.checkAllowance(id, action, signal);
+                if (
+                  c.phase !== 'implementation' ||
+                  !isDeepStrictEqual(this.selectedSource(id, action, kind), selected)
+                )
+                  fail('checkpoint-source-changed');
+              },
+            ),
+          );
+          return { type: 'workspace-checkpoint', ...evidence };
+        } catch (error) {
+          return this.stopCheck(
+            id,
+            action,
+            error instanceof ControlError ? error.code : 'checkpoint-verification-failed',
+          );
+        }
+      }
       case 'consumed-browser': {
         try {
           if (!workerScope) return fail('consumed-check-scope-required');
@@ -2603,6 +2648,18 @@ function parseCheckExecution(value: unknown, kind: Check['kind']): CheckCallback
   const record = value as Record<string, unknown>;
   const type = record.type;
   const keys = Reflect.ownKeys(record);
+  if (type === 'workspace-checkpoint') {
+    if (
+      kind !== 'checkpoint' ||
+      keys.length !== 2 ||
+      !keys.includes('type') ||
+      !keys.includes('configuration') ||
+      typeof record.configuration !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(record.configuration)
+    )
+      return fail('invalid-check-execution');
+    return { type, configuration: record.configuration };
+  }
   if (type !== 'completed') {
     if (keys.length !== 1 || keys[0] !== 'type') return fail('invalid-check-execution');
     switch (type) {

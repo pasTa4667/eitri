@@ -1,5 +1,7 @@
 # Bounded native testing assessment
 
+**Current checkpoint contract:** the [real Git checkpoint slice](pi-native-checkpoint.md) replaces simulated checkpoint accounting for new repair/testing runs with controller-verified Git provenance and requires `checkpointSimulated: false`. Historical attempts below retain their original simulated-checkpoint disclosure; no old receipt is upgraded. The testing assessment remains assessment-only, with publication disabled.
+
 ## Approved scope
 
 The operator approves the next managed-repair slice: an evidence-bound testing assessment, tests, five-axis review, one bounded genuine attempt, then a stop. `npm run test:pi-native-testing -- --run` reuses the reviewed repair's seven-request/six-tool sequence and two protected recipes. Its final tool-free request replaces receipt acknowledgement with bounded JSON saved in the private native transcript. It does not reopen the previous private case or edit the original checkout.

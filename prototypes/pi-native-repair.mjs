@@ -81,17 +81,7 @@ export async function checkpointNativeRepair(request, source, configuration) {
   request.signal.throwIfAborted();
   assert.notEqual(receipt.checkpoint.revision, source.selection.revision);
   assert.deepEqual(await source.readSelected(), files);
-  return {
-    type: 'completed',
-    check: {
-      kind: 'checkpoint',
-      candidate: receipt.checkpoint.revision,
-      configuration,
-      passed: true,
-      simulated: true,
-      outputs: [],
-    },
-  };
+  return { type: 'workspace-checkpoint', configuration };
 }
 
 export async function runNativeLiveRepairProbe(options) {
@@ -378,7 +368,7 @@ async function runRepair(
     } else assert.equal(finalText, step.expectedReply);
     assert.equal(done.checks.length, 3);
     assert.equal(done.artifacts.length, 2);
-    assert.equal(done.checks.find((c) => c.kind === 'checkpoint').simulated, true);
+    assert.equal(done.checks.find((c) => c.kind === 'checkpoint').simulated, false);
     assert.notEqual(done.case.base, done.case.candidate);
     assert.equal(done.case.usedMs + done.case.remainingMs, 240000);
     assert.ok(done.case.usedMs >= previousUsed);

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { actionDeadlineAt, digest, fail, uuid } from './domain.ts';
-import type { Action, RealBrowserCheck, SimulatedCheck } from './domain.ts';
+import type { Action, RealBrowserCheck, RealCheckpointCheck, SimulatedCheck } from './domain.ts';
 import { admitFrozenBrowserConsumedReport, frozenBrowserRequest } from './frozen-browser.ts';
 import type {
   FrozenBrowserAdmission,
@@ -35,7 +35,7 @@ export type NativeRealExecutionV1 = Readonly<{
 export type StoredRealCheck = Omit<RealBrowserCheck, 'provenance'> & {
   execution: NativeRealExecutionV1;
 };
-export type StoredCheck = SimulatedCheck | StoredRealCheck;
+export type StoredCheck = SimulatedCheck | StoredRealCheck | RealCheckpointCheck;
 export const executionLimits = {
   executionBytes: 8 * 1024 ** 2 + 512 * 1024,
   caseBytes: 32 * 1024 ** 2,
