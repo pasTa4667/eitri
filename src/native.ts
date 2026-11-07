@@ -20,6 +20,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { randomUUID, createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { phases, fail, uuid, ControlError } from './domain.ts';
+import { protectedTestingSuite } from './testing-gate.ts';
 import type {
   Action,
   Artifact,
@@ -623,6 +624,26 @@ export class NativeCase {
   async readArtifact(id: string) {
     const artifact = (await this.artifact(id)) ?? fail('artifact-not-found');
     return { artifact, bytes: await this.store.read(artifact) };
+  }
+  async testingSuite(evidenceIds: string[]): Promise<boolean> {
+    // metadata re-admits full consumed reports and checks their PNG bytes. Never
+    // derive coverage from the public receipt's provenance or model assertions.
+    const { checks } = await this.metadata();
+    const executions = new Map<string, { scenarioId: string; manifestDigest: string }>();
+    await this.root.commit(async (tx) => {
+      const doc = await tx.doc(Evidence, this.root.id);
+      for (const check of Object.values(doc.checks)) {
+        if (check.simulated === false && check.kind !== 'checkpoint') {
+          const request = check.execution.anchor.intent.request;
+          executions.set(check.id, {
+            scenarioId: request.scenarioId,
+            manifestDigest: request.frozen.manifestDigest,
+          });
+        }
+      }
+    }, context);
+    const evidence = checks.filter((check) => evidenceIds.includes(check.id));
+    return evidence.length === evidenceIds.length && protectedTestingSuite(evidence, executions);
   }
   async verifyArtifacts(check: Check) {
     if (check.simulated === false) {

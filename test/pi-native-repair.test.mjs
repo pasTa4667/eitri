@@ -7,6 +7,7 @@ import { checksum } from '../src/artifacts.ts';
 import {
   nativeLiveRepairResult,
   nativeLiveTestingResult,
+  nativeLiveTestingGateResult,
 } from '../prototypes/pi-native-repair.mjs';
 import {
   nativeTestingEvidence,
@@ -221,6 +222,42 @@ function completeHistory() {
 
 test('repair permits the fixed six-result history then only candidate acknowledgement', () => {
   completeHistory();
+});
+
+test('testing gate permits only two version-bound assessments after the real repair', () => {
+  const { caseId, input } = completeHistory();
+  const results = input.messages.filter((m) => m.role === 'toolResult');
+  const receipts = [2, 4, 5].map((i) => JSON.parse(results[i].content[0].text));
+  for (const [i, phase] of ['implementation', 'testing'].entries()) {
+    input.messages.push({
+      role: 'user',
+      content: JSON.stringify({ caseId, phase, expectedControlVersion: 20 + i }),
+    });
+    const step = nativeRepairStep(input, caseId, true);
+    assert.equal(step.toolName, 'complete_assessment');
+    assert.equal(step.toolArguments.phase, phase);
+    assert.equal(step.toolArguments.candidate, receipts[2].candidate);
+    assert.deepEqual(
+      step.toolArguments.evidenceIds,
+      receipts.map((r) => r.id),
+    );
+    input.messages.push(
+      {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: `gate-${i}`, name: step.toolName, arguments: step.toolArguments },
+        ],
+      },
+      {
+        role: 'toolResult',
+        toolName: step.toolName,
+        toolCallId: `gate-${i}`,
+        isError: false,
+        content: [{ type: 'text', text: 'Assessment recorded.' }],
+      },
+    );
+  }
+  assert.throws(() => nativeRepairStep(input, caseId, true));
 });
 
 for (const fault of [
@@ -462,7 +499,7 @@ for (const scenario of [
   'launcher-nonzero',
   'launcher-diagnostic-success',
 ])
-  for (const mode of ['repair', 'testing'])
+  for (const mode of ['repair', 'testing', 'testing-gate'])
     test(`${mode} launcher ${scenario} validates completion and retains only a successful store path`, () => {
       const result = spawnSync(
         process.execPath,
@@ -490,21 +527,23 @@ for (const scenario of [
       assert.deepEqual(
         JSON.parse(result.stdout),
         scenario === 'launcher'
-          ? mode === 'testing'
-            ? nativeLiveTestingResult
-            : nativeLiveRepairResult
+          ? mode === 'testing-gate'
+            ? nativeLiveTestingGateResult
+            : mode === 'testing'
+              ? nativeLiveTestingResult
+              : nativeLiveRepairResult
           : { scope: `dedicated-pi-native-${mode}`, verdict: 'sign-in-required' },
       );
       if (scenario === 'launcher')
         assert.match(
           result.stderr,
-          /(?:Repair|Testing assessment) saved in private native store: .*eitri-pi-tool-[^/]+\/native\./,
+          /(?:Repair|Testing assessment|Testing gate) saved in private native store: .*eitri-pi-tool-[^/]+\/native\./,
         );
-      else assert.doesNotMatch(result.stderr, /(?:Repair|Testing assessment) saved/);
+      else assert.doesNotMatch(result.stderr, /(?:Repair|Testing assessment|Testing gate) saved/);
     });
 
 for (const args of [[], ['--help'], ['--run', '--extra']])
-  for (const mode of ['repair', 'testing'])
+  for (const mode of ['repair', 'testing', 'testing-gate'])
     test(`${mode} command ${JSON.stringify(args)} requires exact opt-in`, () => {
       const result = spawnSync(
         process.execPath,

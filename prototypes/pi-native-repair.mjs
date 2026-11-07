@@ -43,6 +43,20 @@ export function runNativeLiveTestingProbe(options) {
   return runNativeLiveRepairProbe({ ...options, testingAssessment: true });
 }
 
+export const nativeLiveTestingGateResult = Object.freeze({
+  ...nativeLiveRepairResult,
+  scope: 'dedicated-pi-native-testing-gate',
+  verdict: 'native-testing-gate-pass',
+  requests: 8,
+  toolExecutions: 8,
+  testingGateVerified: true,
+  publicationEnabled: false,
+});
+
+export function runNativeLiveTestingGateProbe(options) {
+  return runNativeLiveRepairProbe({ ...options, testingGate: true });
+}
+
 export const nativeRepairProgress = Object.freeze([
   'model',
   'model',
@@ -56,6 +70,7 @@ export const nativeRepairProgress = Object.freeze([
   'tool',
   'model',
 ]);
+export const nativeTestingGateProgress = Object.freeze([...nativeRepairProgress, 'model']);
 const manifest = (files) =>
   files.map((f) => ({ path: f.virtualPath, size: f.bytes.length, sha256: checksum(f.bytes) }));
 
@@ -116,10 +131,14 @@ async function runRepair(
     fixtureDirectory,
     stream = streamNativeLiveProbe,
     testingAssessment = false,
+    testingGate = false,
   },
   diagnostic,
 ) {
   assert.equal(typeof testingAssessment, 'boolean');
+  assert.equal(typeof testingGate, 'boolean');
+  assert.ok(!(testingGate && testingAssessment));
+  const expectedRequests = testingGate ? 8 : 7;
   signal?.throwIfAborted();
   assert.deepEqual(await readdir(directory), []);
   const store = join(directory, 'native');
@@ -171,7 +190,11 @@ async function runRepair(
           try {
             const result = await stream(request, {
               ...opts,
-              fixture: testingAssessment ? 'testing-fixture' : 'repair-fixture',
+              fixture: testingGate
+                ? 'testing-gate-fixture'
+                : testingAssessment
+                  ? 'testing-fixture'
+                  : 'repair-fixture',
               profileHome,
               onDiagnostic: (stage) => diagnostic.capture(stage),
             });
@@ -187,8 +210,8 @@ async function runRepair(
             diagnostic.at('repair-model-admission');
             try {
               check();
-              assert.ok(requests.length <= 7);
-              nativeRepairStep(request.context, id);
+              assert.ok(requests.length <= expectedRequests);
+              nativeRepairStep(request.context, id, testingGate);
               onProgress?.('model');
             } catch (error) {
               diagnostic.capture();
@@ -327,25 +350,44 @@ async function runRepair(
     const done = await parked(caseId);
     diagnostic.at('repair-final-verification');
     assert.equal(done.case.status, 'needs-attention');
-    assert.equal(done.case.reason, 'assessment-required');
-    assert.equal(done.case.phase, 'implementation');
-    assert.equal(requests.length, 7);
+    assert.equal(done.case.reason, testingGate ? 'publication-not-enabled' : 'assessment-required');
+    assert.equal(done.case.phase, testingGate ? 'publication' : 'implementation');
+    assert.equal(requests.length, expectedRequests);
     assert.equal(checkCount, 3);
     assert.equal(readCount, 1);
-    assert.equal(new Set(requests.map((r) => r.actionId)).size, 7);
-    const step = nativeRepairStep(requests.at(-1).context, caseId);
+    assert.equal(new Set(requests.map((r) => r.actionId)).size, expectedRequests);
+    const step = nativeRepairStep(requests.at(-1).context, caseId, testingGate);
     const assistants = done.messages
       .flatMap((m) => m.data?.messages ?? [])
       .filter((m) => m.role === 'assistant');
-    assert.equal(assistants.length, 7);
-    assert.equal(assistants.at(-1).stopReason, 'stop');
+    assert.equal(assistants.length, expectedRequests);
+    assert.equal(assistants.at(-1).stopReason, testingGate ? 'toolUse' : 'stop');
     const finalText = assistants
       .at(-1)
       .content.filter((b) => b.type === 'text')
       .map((b) => b.text)
       .join('')
       .trim();
-    if (testingAssessment) {
+    if (testingGate) {
+      const call = assistants.at(-1).content.filter((b) => b.type === 'toolCall');
+      assert.equal(call.length, 1);
+      assert.equal(call[0].name, step.toolName);
+      assert.deepEqual(call[0].arguments, step.toolArguments);
+      const assessments = done.messages
+        .filter((m) => m.kind === 'eitri.assessment')
+        .map((m) => m.data);
+      assert.deepEqual(
+        assessments.map((a) => a.phase),
+        ['triage', 'investigation', 'implementation', 'testing'],
+      );
+      const receiptIds = ['baseline', 'checkpoint', 'browser'].map(
+        (kind) => done.checks.find((c) => c.kind === kind).id,
+      );
+      for (const assessment of assessments.slice(-2)) {
+        assert.equal(assessment.candidate, done.case.candidate);
+        assert.deepEqual(assessment.evidenceIds, receiptIds);
+      }
+    } else if (testingAssessment) {
       const assessment = validateNativeTestingAssessment(
         finalText,
         nativeTestingEvidence(requests.at(-1).context, caseId),
@@ -385,7 +427,7 @@ async function runRepair(
     assert.equal(final.case.epoch, done.case.epoch + 1);
     assert.deepEqual(final, { ...done, case: { ...done.case, epoch: final.case.epoch } });
     assert.deepEqual(await verify(final), evidence);
-    assert.equal(requests.length, 7);
+    assert.equal(requests.length, expectedRequests);
     assert.equal(checkCount, 3);
     check();
   } catch (error) {
@@ -396,5 +438,11 @@ async function runRepair(
     diagnostic.at('repair-close');
     await controller?.close();
   }
-  return { ...(testingAssessment ? nativeLiveTestingResult : nativeLiveRepairResult) };
+  return {
+    ...(testingGate
+      ? nativeLiveTestingGateResult
+      : testingAssessment
+        ? nativeLiveTestingResult
+        : nativeLiveRepairResult),
+  };
 }

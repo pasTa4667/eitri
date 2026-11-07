@@ -12,6 +12,9 @@ import {
   nativeRepairProgress,
   runNativeLiveTestingProbe,
   nativeLiveTestingResult,
+  runNativeLiveTestingGateProbe,
+  nativeLiveTestingGateResult,
+  nativeTestingGateProgress,
 } from '../../prototypes/pi-native-repair.mjs';
 import {
   nativeTestingEvidence,
@@ -30,6 +33,7 @@ for (const mode of [
   'testing',
   'testing-stale',
   'testing-tool',
+  'testing-gate',
 ])
   test(`native reviewed repair / real Docker: ${mode}`, { timeout: 245000 }, async (t) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'eitri-native-repair-test-')));
@@ -54,13 +58,20 @@ for (const mode of [
         },
       }),
     );
-    const testing = mode.startsWith('testing');
-    const success = mode === 'success' || mode === 'testing';
+    const gate = mode === 'testing-gate';
+    const testing = !gate && mode.startsWith('testing');
+    const success = mode === 'success' || mode === 'testing' || gate;
     const requests = [],
       progress = [],
       helpers = [],
       diagnostics = [];
-    const pending = (testing ? runNativeLiveTestingProbe : runNativeLiveRepairProbe)({
+    const pending = (
+      gate
+        ? runNativeLiveTestingGateProbe
+        : testing
+          ? runNativeLiveTestingProbe
+          : runNativeLiveRepairProbe
+    )({
       directory,
       fixtureDirectory,
       onProgress: (v) => progress.push(v),
@@ -89,10 +100,17 @@ for (const mode of [
       ),
     );
     if (success) {
-      assert.deepEqual(await pending, testing ? nativeLiveTestingResult : nativeLiveRepairResult);
-      assert.deepEqual(progress, nativeRepairProgress);
+      assert.deepEqual(
+        await pending,
+        gate
+          ? nativeLiveTestingGateResult
+          : testing
+            ? nativeLiveTestingResult
+            : nativeLiveRepairResult,
+      );
+      assert.deepEqual(progress, gate ? nativeTestingGateProgress : nativeRepairProgress);
       assert.deepEqual(diagnostics, []);
-      assert.equal(requests.length, 7);
+      assert.equal(requests.length, gate ? 8 : 7);
     } else {
       await assert.rejects(pending);
       assert.deepEqual(diagnostics, ['result-validation']);
@@ -109,14 +127,15 @@ for (const mode of [
     } finally {
       db.close();
     }
-    assert.equal(c.phase, 'implementation');
+    assert.equal(c.phase, gate ? 'publication' : 'implementation');
     assert.equal(c.status, 'needs-attention');
+    if (gate) assert.equal(c.reason, 'publication-not-enabled');
     assert.equal(c.attempt, 1);
     assert.equal(c.repairs, 0);
     assert.equal(c.candidate === null, mode === 'bad-edit-call');
     assert.equal(c.usedMs + c.remainingMs, 240000);
     const last = requests.at(-1).context.messages.filter((m) => m.role === 'toolResult');
-    assert.equal(last.length, mode === 'bad-edit-call' ? 4 : 6);
+    assert.equal(last.length, gate ? 7 : mode === 'bad-edit-call' ? 4 : 6);
     const check = JSON.parse(last[2].content[0].text);
     assert.equal(check.provenance.outcome, 'baseline-reproduced');
     if (mode !== 'bad-edit-call') {
@@ -133,6 +152,34 @@ for (const mode of [
       assert.equal(candidate.provenance.outcome, 'candidate-passed');
       assert.equal(candidate.candidate, c.candidate);
       assert.notEqual(check.candidate, candidate.candidate);
+    }
+    if (gate) {
+      const id = requests[0].caseId;
+      const native = new DatabaseSync(join(directory, 'native/cases', id, 'session.sqlite'), {
+        readOnly: true,
+      });
+      try {
+        const entries = native
+          .prepare('SELECT record FROM entries ORDER BY commit_seq, id')
+          .all()
+          .map((row) => JSON.parse(row.record));
+        const assessments = entries
+          .filter((e) => e.kind === 'eitri.assessment')
+          .map((e) => e.data.payload);
+        assert.deepEqual(
+          assessments.map((a) => a.phase),
+          ['triage', 'investigation', 'implementation', 'testing'],
+        );
+        for (const assessment of assessments.slice(-2)) {
+          assert.equal(assessment.candidate, c.candidate);
+          assert.deepEqual(
+            assessment.evidenceIds,
+            [last[2], last[4], last[5]].map((r) => JSON.parse(r.content[0].text).id),
+          );
+        }
+      } finally {
+        native.close();
+      }
     }
     if (testing) {
       const id = requests[0].caseId;

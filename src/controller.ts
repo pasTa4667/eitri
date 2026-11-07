@@ -1995,10 +1995,13 @@ export class Controller {
     this.confirmCompletion(action, committed);
   }
   private async assess(id: string, action: Action, a: Assessment, checks: Check[]) {
+    let protectedSuite = false;
     if (a.conclusion === 'progress') {
       const native = (await this.runtimes.get(id)) ?? fail('details-unavailable');
       for (const check of checks.filter((check) => a.evidenceIds.includes(check.id)))
         await native.verifyArtifacts(check);
+      if (a.phase === 'implementation' || a.phase === 'testing')
+        protectedSuite = await native.testingSuite(a.evidenceIds);
     }
     const committed = this.transaction(() => {
       const { c } = this.checkAllowance(id, action);
@@ -2045,8 +2048,9 @@ export class Controller {
             fail('stale-candidate-evidence');
           if (new Set(evidence.map((e) => e.configuration)).size !== 1)
             fail('configuration-mismatch');
-          const required: Check['kind'][] =
-            c.phase === 'implementation'
+          const required: Check['kind'][] = protectedSuite
+            ? ['baseline', 'checkpoint', 'browser']
+            : c.phase === 'implementation'
               ? ['checkpoint', 'regression']
               : ['baseline', 'unit', 'regression', 'build', 'browser'];
           if (required.some((kind) => !evidence.some((e) => e.kind === kind)))
@@ -2059,11 +2063,17 @@ export class Controller {
         }
         if (c.phase === 'publication' || c.phase === 'pr-created') fail('publication-not-enabled');
         c.phase = phases[phases.indexOf(c.phase) + 1];
-        c.status = 'queued';
-        c.accountedAt = null;
-        c.reason = '';
-        c.epoch++;
-        c.version++;
+        if (protectedSuite && c.phase === 'publication') {
+          // Testing evidence is not publication authority. Park before any further
+          // model admission; no live publication implementation is selected.
+          this.attention(c, 'publication-not-enabled');
+        } else {
+          c.status = 'queued';
+          c.accountedAt = null;
+          c.reason = '';
+          c.epoch++;
+          c.version++;
+        }
       }
       this.save(c);
       return c;

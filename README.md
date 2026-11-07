@@ -36,6 +36,8 @@ The approved [combined source-read → protected-check workflow](docs/pi-native-
 
 The approved [diagnosis/proposed-fix slice](docs/pi-native-diagnosis.md) adds `npm run test:pi-native-diagnosis -- --run`: the same bounded source read and protected baseline check, then a tool-free, evidence-bound JSON assessment saved in the native transcript. Its successful private probe store is retained, with the launcher-generated location on stderr; inspect it locally and remove it when no longer needed (OS temporary cleanup may remove it). Default/help is effect-free. The single approved live attempt passes with three requests/two tools, saved JSON, verified receipt/source binding, both reopen boundaries and preserved accounting/disposal. This saves a proposal and limitations, not a validated repair; no source edits, phase advancement, publication or production dispatch. Work stops here; any further genuine attempt needs explicit approval.
 
+The approved [bounded native testing gate](docs/pi-native-testing-gate.md) adds `npm run test:pi-native-testing-gate -- --run`: at most eight model requests/eight fixed tools, reusing the reviewed managed repair and two protected recipes. The controller revalidates actual combined-suite execution, PNGs and Git/candidate bindings before admitting implementation/testing assessments, then parks at publication/Needs attention without another model dispatch. It creates no fabricated per-kind receipts. Default/help is effect-free; each genuine attempt needs approval. This is bounded recipe/gate verification, not semantic correctness, complete coverage, publication readiness, production dispatch or M4 acceptance.
+
 ## Lint and format
 
 ```sh

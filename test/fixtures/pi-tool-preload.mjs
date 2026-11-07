@@ -7,14 +7,17 @@ import { syncBuiltinESMExports } from 'node:module';
 import {
   nativeLiveRepairResult,
   nativeLiveTestingResult,
+  nativeLiveTestingGateResult,
+  nativeTestingGateProgress,
   nativeRepairProgress,
 } from '../../prototypes/pi-native-repair.mjs';
 
 // Fixed synthetic transport only. No real fetch implementation is retained or called.
 const scenario = new URL(import.meta.url).searchParams.get('scenario');
 const native = new URL(import.meta.url).searchParams.get('native') === '1';
+const testingGate = process.argv.includes('--native-testing-gate');
 const testing = process.argv.includes('--native-testing');
-const repair = testing || process.argv.includes('--native-repair');
+const repair = testingGate || testing || process.argv.includes('--native-repair');
 const diagnosis =
   process.argv.includes('--native-diagnosis') ||
   process.env.EITRI_PI_NATIVE_FIXTURE === 'diagnose-fixture';
@@ -52,21 +55,23 @@ if (scenario.startsWith('launcher')) {
   childProcess.spawn = (file, args, options) => {
     assert.equal(file, process.execPath);
     assert.deepEqual(args.slice(1), [
-      ...(testing
-        ? ['--native-testing']
-        : repair
-          ? ['--native-repair']
-          : diagnosis
-            ? ['--native-diagnosis']
-            : workflow
-              ? ['--native-workflow']
-              : fixtureCheck
-                ? ['--native-check']
-                : fixtureRead
-                  ? ['--native-read']
-                  : process.argv.includes('--native')
-                    ? ['--native']
-                    : []),
+      ...(testingGate
+        ? ['--native-testing-gate']
+        : testing
+          ? ['--native-testing']
+          : repair
+            ? ['--native-repair']
+            : diagnosis
+              ? ['--native-diagnosis']
+              : workflow
+                ? ['--native-workflow']
+                : fixtureCheck
+                  ? ['--native-check']
+                  : fixtureRead
+                    ? ['--native-read']
+                    : process.argv.includes('--native')
+                      ? ['--native']
+                      : []),
       '--run',
     ]);
     assert.deepEqual(options.stdio, ['ignore', 'pipe', 'ignore']);
@@ -122,37 +127,41 @@ if (scenario.startsWith('launcher')) {
           child.stdout.emit(
             'data',
             Buffer.from(
-              `${JSON.stringify({ scope: testing ? 'dedicated-pi-native-testing' : repair ? 'dedicated-pi-native-repair' : diagnosis ? 'dedicated-pi-native-diagnosis' : workflow ? 'dedicated-pi-native-workflow' : fixtureCheck ? 'dedicated-pi-native-check' : fixtureRead ? 'dedicated-pi-native-read' : 'dedicated-pi-native', verdict: 'sign-in-required' })}\n`,
+              `${JSON.stringify({ scope: testingGate ? 'dedicated-pi-native-testing-gate' : testing ? 'dedicated-pi-native-testing' : repair ? 'dedicated-pi-native-repair' : diagnosis ? 'dedicated-pi-native-diagnosis' : workflow ? 'dedicated-pi-native-workflow' : fixtureCheck ? 'dedicated-pi-native-check' : fixtureRead ? 'dedicated-pi-native-read' : 'dedicated-pi-native', verdict: 'sign-in-required' })}\n`,
             ),
           );
           child.emit('close', 1, null);
           return;
         }
       }
-      for (const progress of repair
-        ? nativeRepairProgress
-        : workflow
-          ? ['model', 'tool', 'model', 'tool', 'model']
-          : ['model', 'tool', 'model'])
+      for (const progress of testingGate
+        ? nativeTestingGateProgress
+        : repair
+          ? nativeRepairProgress
+          : workflow
+            ? ['model', 'tool', 'model', 'tool', 'model']
+            : ['model', 'tool', 'model'])
         child.stdout.emit('data', Buffer.from(`${JSON.stringify({ progress })}\n`));
       child.stdout.emit(
         'data',
         Buffer.from(
-          testing
-            ? `${JSON.stringify(nativeLiveTestingResult)}\n`
-            : repair
-              ? `${JSON.stringify(nativeLiveRepairResult)}\n`
-              : diagnosis
-                ? '{"scope":"dedicated-pi-native-diagnosis","verdict":"native-diagnosis-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":3,"toolExecutions":2,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true,"fixtureRead":true,"diagnosisSaved":true,"proposalOnly":true}\n'
-                : workflow
-                  ? '{"scope":"dedicated-pi-native-workflow","verdict":"native-workflow-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":3,"toolExecutions":2,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true,"fixtureRead":true}\n'
-                  : fixtureCheck
-                    ? '{"scope":"dedicated-pi-native-check","verdict":"native-check-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true}\n'
-                    : fixtureRead
-                      ? '{"scope":"dedicated-pi-native-read","verdict":"native-read-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"fixtureRead":true}\n'
-                      : process.argv.includes('--native')
-                        ? '{"scope":"dedicated-pi-native","verdict":"native-turn-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true}\n'
-                        : '{"scope":"dedicated-pi-tool","verdict":"tool-turn-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true}\n',
+          testingGate
+            ? `${JSON.stringify(nativeLiveTestingGateResult)}\n`
+            : testing
+              ? `${JSON.stringify(nativeLiveTestingResult)}\n`
+              : repair
+                ? `${JSON.stringify(nativeLiveRepairResult)}\n`
+                : diagnosis
+                  ? '{"scope":"dedicated-pi-native-diagnosis","verdict":"native-diagnosis-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":3,"toolExecutions":2,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true,"fixtureRead":true,"diagnosisSaved":true,"proposalOnly":true}\n'
+                  : workflow
+                    ? '{"scope":"dedicated-pi-native-workflow","verdict":"native-workflow-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":3,"toolExecutions":2,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true,"fixtureRead":true}\n'
+                    : fixtureCheck
+                      ? '{"scope":"dedicated-pi-native-check","verdict":"native-check-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"protectedCheck":true}\n'
+                      : fixtureRead
+                        ? '{"scope":"dedicated-pi-native-read","verdict":"native-read-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true,"fixtureRead":true}\n'
+                        : process.argv.includes('--native')
+                          ? '{"scope":"dedicated-pi-native","verdict":"native-turn-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true,"paused":true,"reopened":true,"budgetPreserved":true,"disposed":true}\n'
+                          : '{"scope":"dedicated-pi-tool","verdict":"tool-turn-pass","provider":"openai-codex","model":"gpt-6.1-sol","requests":2,"toolExecutions":1,"streamed":true,"resultVerified":true}\n',
         ),
       );
       if (scenario === 'launcher-late')

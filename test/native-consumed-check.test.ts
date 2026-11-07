@@ -337,6 +337,22 @@ for (const [role, literal, outcome, passed] of [
     await f.native.verifyArtifacts({ ...result.check, artifacts: [randomUUID()] });
   });
 
+test('testing suite does not promote a synthetic-click receipt and revalidates retained PNG', async (t) => {
+  const f = await fixture(t);
+  const result = await f.record();
+  assert.equal(result.type, 'recorded');
+  if (result.type !== 'recorded') return;
+  assert.equal(await f.native.testingSuite([result.check.id]), false);
+  assert.equal(await f.native.testingSuite([randomUUID()]), false);
+  await f.reopen();
+  assert.equal(await f.native.testingSuite([result.check.id]), false);
+  const artifact = (await f.native.metadata()).artifacts[0];
+  const path = join(f.directory, 'cases', f.c.id, 'artifacts', artifact.id);
+  await chmod(path, 0o600);
+  await writeFile(path, Buffer.alloc(artifact.size, 120));
+  await assert.rejects(f.native.testingSuite([result.check.id]));
+});
+
 test('scripted firewall, optional host compatibility and duplicate mixed publication', async (t) => {
   const f = await fixture(t);
   for (const extra of [{ simulated: false }, { provenance: {} }, { execution: {} }])
