@@ -14,10 +14,16 @@ Retain the repair's four Pause/close/reopen/Continue boundaries, final no-redisp
 - [x] Existing repair behavior and launcher protocol remain compatible; opt-in is exact and effect-free help works.
 - [x] Actual-Docker/synthetic-inference success persists the exact assessment after closure; invalid assessment cannot gain a successful terminal. Original fixture, helpers, budgets and ownership checks remain intact.
 - [x] Full repository verification and five-axis review pass before the single genuine attempt.
-- [ ] Record the single attempt truthfully, without raw model text, private paths, credentials, worker output or PNG in Git, then stop regardless of outcome.
+- [x] Record the single attempt truthfully, without raw model text, private paths, credentials, worker output or PNG in Git, then stop regardless of outcome.
 
 ## Implementation verification
 
 **34 added fast tests** bring the repair/assessment selection to **64 passing**; **204 focused native tests** pass. Actual-Docker/synthetic-inference composition passes **6/6**, including saved assessment/Unicode verification after harness closure and stale-candidate/extra-tool refusals before successful terminal delivery. The old repair success/wrong-edit/wrong-ack cases remain intact. No failures, cancellations or skips.
 
 `npm run verify:all` exits **0** with **2,475 Node and 30 Rust tests** passing, zero failed/cancelled/skipped Node tests or ignored Rust tests; lint, formatting, TypeScript/syntax and native compilation pass. Existing Rust dependency future-incompatibility notices remain. All **255 executable/dependency/test identities** match before/after verification. See the [five-axis author review](evidence/pi-runtime/native-testing-review.md); no independent-agent audit is claimed. Raw logs/identities remain under `.audit/native-testing/`. The single genuine attempt remains unspent at this implementation checkpoint.
+
+## Single genuine attempt — acceptance incomplete
+
+On clean `96e5d65`, run the command **once**, **2026-11-07T17:24:07.817Z–17:24:41.053Z**. Exit **1**, generic **`sign-in-required`**, with three model-invocation markers and one fixed-read completion marker, no baseline-receipt completion marker and no finite failure-stage diagnostic. This does not establish an auth failure, completed worker result, candidate repair or saved testing assessment. Exact cause is unproven; no private case/profile inspection or diagnosis is performed.
+
+All **255 executable/dependency/test identities** and the original fixture capture match before/after. No successful-store path is reported; failed-store presence/content is not inspected. [Finite evidence](evidence/pi-runtime/native-testing-actual.json) and the [updated review](evidence/pi-runtime/native-testing-review.md) record implementation/attempt completion, **not successful live acceptance**. Stop without retry, sign-in, credential repair, hosted mutation, publication, deployment, production selection or M4 acceptance. A separately scoped local diagnosis is needed before any further genuine attempt.

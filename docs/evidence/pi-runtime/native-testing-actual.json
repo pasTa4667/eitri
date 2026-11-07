@@ -1,0 +1,59 @@
+{
+  "command": "npm run --silent test:pi-native-testing -- --run",
+  "installedPiVersion": "1.5.0",
+  "projectPiVersion": "1.3.0",
+  "sourceCommit": "96e5d6524ee089da019d0149859316d65918c2e7",
+  "started": "2026-11-07T17:24:07.817Z",
+  "ended": "2026-11-07T17:24:41.053Z",
+  "exitCode": 1,
+  "signal": null,
+  "stdout": {
+    "scope": "dedicated-pi-native-testing",
+    "verdict": "sign-in-required"
+  },
+  "progressMarkers": [
+    "model",
+    "model",
+    "tool",
+    "model"
+  ],
+  "failureStage": null,
+  "sourceHashesUnchanged": true,
+  "sourceHashCount": 255,
+  "fixtureCaptureDigestBefore": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureCaptureDigestAfter": "d4248bff339806048ec9958ad0a43a4a55719f0a4e357d9ec4d496f14cf02718",
+  "fixtureUnchanged": true,
+  "operatorAuthorization": "Explicit yes to an evidence-bound testing assessment for the repaired candidate, tests, five-axis review, one bounded genuine attempt and a stop. No PR publication, deployment, production enablement or phase-gate bypass.",
+  "verification": {
+    "repairAndTestingFast": {
+      "passed": 64,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
+    "full": {
+      "command": "npm run verify:all",
+      "nodePassed": 2475,
+      "rustPassed": 30,
+      "failed": 0,
+      "skippedOrIgnored": 0,
+      "exitCode": 0
+    },
+    "actualDockerSyntheticInference": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  },
+  "limits": [
+    "The patch is a fixed reviewed controller recipe, not model-generated code. Offline synthetic-inference/actual-Docker assessment persistence passes, but this genuine attempt does not reach or verify candidate repair/testing assessment.",
+    "Only the fixed source is verified delivered before the stop; no completed baseline receipt is verified. No PNG, raw worker output or credentials are exported.",
+    "The launcher reports a private store path only on success, so none is reported here. Failure stores are designed to remain private; presence/content is not inspected or independently verified in this attempt.",
+    "No retry, sign-in, credential/lease repair, original-checkout edit, testing/publication phase advancement, hosted mutation, publication or production selection. M4 remains open."
+  ],
+  "successfulNativeStoreReported": false,
+  "failedStorePresenceVerified": false,
+  "outcome": "Implementation and the single authorized attempt complete; successful live testing-assessment acceptance not established.",
+  "observation": "Three model-invocation progress markers and one fixed-read completion marker. No baseline-receipt completion marker, assessment success or finite failure-stage diagnostic. The generic sign-in-required verdict is not proof of an OAuth rejection; exact failure cause and worker outcome are unproven. No private case/profile inspection, retry or credential repair follows."
+}

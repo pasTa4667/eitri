@@ -23,6 +23,12 @@ No unresolved Critical or Important source finding within this bounded scope.
 
 ## Verdict
 
-**Approve within the bounded contract.** No unresolved Critical or Important issue; genuine-attempt outcome remains a separate evidence record, not assumed success.
+**Approve the bounded implementation; live acceptance remains incomplete.** No unresolved Critical/Important source finding in the reviewed change. The separately recorded genuine attempt below is not successful live acceptance.
+
+## Genuine attempt review
+
+**Important — live integration acceptance blocker:** `docs/evidence/pi-runtime/native-testing-actual.json` records exit **1** on clean `96e5d65`, **2026-11-07T17:24:07.817Z–17:24:41.053Z**. Three model-invocation markers and one fixed-read completion marker precede a generic `sign-in-required`; no baseline-receipt completion, assessment success or specific failure stage is verified. The cause/worker outcome is unproven, not diagnosed as OAuth rejection or attributed to the new schema. **Recommendation:** separately authorize local diagnosis before another genuine attempt; do not retry or repair auth under this completed slice.
+
+The runner itself exits 0 because it successfully records the failed command, **not** because the command passes. All 255 source identities and original fixture capture match. No success-only store path is reported; that is not proof that failed private data was removed. No private-case/profile inspection follows. Existing offline proof remains green, while successful live testing assessment and M4 stay open. Only documentation/evidence changes follow; no redundant executable checks or further inference are run.
 
 Raw outputs remain under `.audit/native-testing/`. No raw model text, private paths, worker output, screenshots or credentials are exported here. Successful assessment persistence is not semantic testing judgment, full testing-gate acceptance, publication readiness, production selection or M4 acceptance.
