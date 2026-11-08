@@ -1,3 +1,5 @@
+![Eitri banner](assets/eitri_banner.png)
+
 # eitri
 
 Local investigation and fix-PR pilot using the existing hosted Sentry project. The durable controller and scripted native operator are verified within their recorded scope. Sandboxed execution and live integrations remain gated by the [build plan](docs/build-plan.md). The [work log](docs/work-log.md) owns current acceptance status.
