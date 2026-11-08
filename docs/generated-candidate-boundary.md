@@ -2,9 +2,9 @@
 
 ## Decision and scope
 
-**R3 review complete; R4 admission blocked.** Keep exact scripted-byte admission unchanged. The current worker provides a reviewed containment envelope, but does not establish independent validation evidence for arbitrary model-authored Node source/tests. A path allowlist alone cannot close that gap. This review authorizes neither a broader execution policy nor a containment relaxation.
+**R3 review complete; R4 execution admission blocked.** Keep exact scripted-byte admission unchanged. The current worker provides a reviewed containment envelope, but does not establish independent validation evidence for arbitrary model-authored Node source/tests. A path allowlist alone cannot close that gap. This review authorizes neither a broader execution policy nor a containment relaxation.
 
-The current request authorizes R3 documentation, offline negative tests, review and commit only. No demonstration-project code executes on the host, no Docker/live inference/hosted operation is requested, and no credentials, dependency pins or production wiring change. Existing milestone/probe acceptance is not reset.
+The R3 request authorized documentation, offline negative tests, review and commit only. No demonstration-project code executes on the host, no Docker/live inference/hosted operation is requested, and no credentials, dependency pins or production wiring change. Existing milestone/probe acceptance is not reset.
 
 ## Source-grounded security review
 
@@ -23,6 +23,8 @@ The current request authorizes R3 documentation, offline negative tests, review 
 **Important:** admission must protect runtime expectations, not merely Git paths. Keeping the original test hash unchanged does not prevent generated code mutating its writable copy or importing/patching its assertion library. Post-run rehashing alone misses temporary mutation, and a nonce/signature available to the same untrusted process is not a solution.
 
 **Recommendation:** retain the closed gate. Before R4, obtain approval for an execution/evidence isolation design that meets the contract below; if it cannot fit the existing containment envelope, report the precise change for operator review. Do not improvise additional privileges, host execution or general network access.
+
+The subsequent operator request authorizes an [isolation design and byte-policy implementation slice](generated-candidate-isolation.md), without claiming completed R4 execution isolation. The existing gate remains closed until that design's runtime/evidence obligations pass.
 
 ## Required narrow contract for a future R4
 
