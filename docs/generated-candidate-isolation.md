@@ -4,10 +4,10 @@
 
 The operator authorizes an isolation design **and the implementation slice immediately following it**, not a stop after documentation. Split R4 under the build plan's small-increment rule:
 
-1. **R4a — design:** select authority boundaries and define their falsifiable acceptance tests (this document).
-2. **R4b — byte-policy preflight:** implement/test the R3 inventory, editable-path and delta limits against literal bytes, without enabling execution (this change).
-3. **R4c — isolated execution feasibility:** demonstrate the staged worker boundaries and bounded transfer/lifecycle below with actual Docker adversarial probes; keep generated dispatch closed.
-4. **R4d — independent observations and admission:** implement the complete protected-obligation mapping, new versioned recipe/receipts and generated execution only after R4c and the complete R3/R4 verification pass.
+- [x] **R4a — design:** select authority boundaries and define their falsifiable acceptance tests (this document).
+- [x] **R4b — byte-policy preflight:** implement/test the R3 inventory, editable-path and delta limits against literal bytes, without enabling execution (this change).
+- [ ] **R4c — isolated execution feasibility:** demonstrate the staged worker boundaries and bounded transfer/lifecycle below with actual Docker adversarial probes; keep generated dispatch closed.
+- [ ] **R4d — independent observations and admission:** implement the complete protected-obligation mapping, new versioned recipe/receipts and generated execution only after R4c and the complete R3/R4 verification pass.
 
 R4 as a whole remains pending. The current exact-byte `applicationVariant` gate and legacy evidence parser stay unchanged. A successful R4b inspection is **input-policy data, not execution permission, a validation verdict or a worker receipt**. No R9 testing-gate generalization is included. No new image/dependency pin, daemon setting, privilege, network route or resource ceiling is approved by this document.
 
@@ -77,3 +77,17 @@ The opt-in `test/integration/generated-candidate-policy.test.ts` reads the actua
 Repository grounding: `src/workspace.ts:readFrozen`, `src/frozen-browser.ts:executeAdmitted`, `scripts/profile-reconciliation/{application,run}.mjs`, and `worker/frozen-browser/{application-driver.mjs,application-supervisor.py}`. The existing parser/same-runtime limitation is demonstrated by `test/generated-candidate-boundary.test.mjs`; see the [R3 review](generated-candidate-boundary.md).
 
 Official documentation consulted for design (not runtime proof): [Docker Engine security](https://docs.docker.com/engine/security/) explains namespace/cgroup boundaries, shared-kernel/daemon risks and why exposing the daemon is privileged; [Docker cp](https://docs.docker.com/reference/cli/docker/container/cp/) documents archive streaming, symlink behavior and tmpfs copying limits. No claim of Docker feasibility follows from those documents. R4c and R4d must produce runtime evidence under the installed pins before the R3 blocker can be closed.
+
+## R4a/R4b review and verification
+
+- **Correctness:** `src/generated-candidate-policy.ts:18–105` compares every baseline entry and the complete finite delta; the literal-byte entrypoint at `:113–131` recomputes hashes. Six default tests cover protected inventory, paths, limits, malformed inputs and descriptor/byte separation. Author review found some malformed-byte tests stopped at the file-count guard; those now supply full-length inputs and assert the specific refusal codes, rather than passing for the wrong reason. No production guard or expectation was weakened.
+- **Readability:** one repository-specific policy module with two explicit entrypoints; no general policy engine, dependency or configuration override.
+- **Architecture:** policy inspection is deliberately non-authoritative and not wired into executable admission. `applicationVariant` and controller/native testing receipts remain unchanged. R4c/d, not this helper, own metadata/dispatch integration and independent observations.
+- **Security:** full protected-byte identity is checked from actual data in the byte entrypoint. Neither a descriptor success nor an allowed `process.exit` payload authorizes host/container execution. Actual-Git opt-in coverage verifies frozen source/test bytes, protected-byte and foreign-identity refusals, prior-revision reads/reopen and original-checkout identity. No generated source/test is imported, built or run.
+- **Performance:** at most 32 entries, 1 MiB/file and 32 MiB total with stricter 64 KiB/delta-file, 256 KiB delta and eight-delta/four-test ceilings. Changed/new oversized buffers fail before hashing. No file/network operation in the policy and no change to the dispatch hot path.
+
+Fresh-context read-only design and implementation reviews report no issues for this bounded slice. Cross-model review was offered but not requested/performed. These reviews do not certify unimplemented isolation or replace Docker adversarial evidence.
+
+Final `npm run verify:all` passes **2,540 Node and 36 Rust tests**, zero failures/cancellations/skips/ignored tests; lint, formatting, TypeScript/syntax checks and native compilation pass. The normal locked Rust build also passes, with existing dependency future-incompatibility notices unchanged. Focused policy/legacy application checks pass **19/19**; the opt-in actual-source/managed-Git check passes **1/1**. Initial RED is missing policy module; a first typecheck exposes control-flow narrowing and Buffer-generic errors, corrected without type suppressions or dependency changes. Raw local evidence is `.audit/generated-candidate-policy/{red,focused-final,actual-git,verify-all-final,build}.log` plus final exit files.
+
+**Verdict:** R4a design and R4b policy slice complete; no unresolved Critical/Important issue introduced within that scope. **R4 remains incomplete and generated execution stays disabled.** Next is R4c's actual-Docker isolation feasibility, including the build-provenance and bounded handoff prerequisites—not R5 or production activation.
