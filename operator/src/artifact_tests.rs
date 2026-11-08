@@ -5,12 +5,12 @@ use std::{
 };
 
 pub(super) const CONTROLLER: &str = r#"
-import { Controller } from './src/controller.ts';
+import { openRunningController } from './test/helpers/running-controller.ts';
 import { serve } from './src/http.ts';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 const policy = { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' };
 await serve(async () => {
-const controller = await Controller.open({
+const controller = await openRunningController({
   directory: process.env.EITRI_DATA_DIR, policy,
   issues: async () => ['profile-name', 'cart-total'].map(id => ({ ...policy, id, title: id,
     priority: 'high', status: 'unresolved', regressed: false, escalating: false })),

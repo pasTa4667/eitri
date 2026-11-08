@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
@@ -221,7 +221,7 @@ for (const stage of ['open', 'client', 'cleanup'] as const)
         }),
         /validator-already-open/,
       );
-      await assert.rejects(Controller.open(f.options), /controller-already-open/);
+      await assert.rejects(openRunningController(f.options), /controller-already-open/);
       releaseOpen.resolve();
       client.release();
       await assert.rejects(pending, /aborted|cancelled|revoked|dispatch/i);

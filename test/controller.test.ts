@@ -12,6 +12,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxProviderHandle, FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { Case, Intent, Issue } from '../src/domain.ts';
 
 const policy = { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' };
@@ -85,7 +86,7 @@ async function fixture(
     },
     ...extra,
   };
-  let controller = await Controller.open(options);
+  let controller = await openRunningController(options);
   t.after(async () => {
     await controller.close();
     await rm(directory, { recursive: true, force: true });
@@ -102,7 +103,7 @@ async function fixture(
     options,
     async restart() {
       await controller.close();
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
     },
     async add(id = 'one') {
       return (await controller.command(command({ type: 'investigate', issue: issue(id) }))).caseId!;

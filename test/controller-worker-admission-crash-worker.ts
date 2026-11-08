@@ -1,4 +1,5 @@
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import {
   offline,
@@ -13,7 +14,7 @@ const stop = () => {
   process.send?.(identity);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 };
-const controller: Controller = await Controller.open({
+const controller: Controller = await openRunningController({
   directory,
   policy,
   offlineWorkspace: offline(),

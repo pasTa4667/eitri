@@ -11,6 +11,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { Artifact, Case, Check, CheckResult } from '../src/domain.ts';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { defineDoc } from '@earendil-works/pi-durable';
@@ -59,7 +60,7 @@ test('artifact reads stay passive across pagination, restart, missing directorie
     fauxAssistantMessage('Scripted attention'),
   ]);
   let now = Date.now();
-  let controller = await Controller.open({
+  let controller = await openRunningController({
     directory,
     policy,
     clock: () => now,
@@ -109,7 +110,7 @@ test('artifact reads stay passive across pagination, restart, missing directorie
   assert.equal(faux.state.callCount, calls);
   assert.equal((await readdir(join(directory, 'cases'))).length, 1);
   await controller.close();
-  controller = await Controller.open({
+  controller = await openRunningController({
     directory,
     policy,
     clock: () => now,
@@ -181,7 +182,7 @@ for (const mode of [
         }),
       ),
     );
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       directory,
       policy,
       providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -235,7 +236,7 @@ test('native manifests bind every evidence reference to its case, action, receip
     fauxAssistantMessage('Scripted attention'),
   ]);
   const route = { provider: faux.provider, modelId: faux.getModel().id };
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     providerForCase: () => route,

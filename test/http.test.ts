@@ -20,6 +20,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { serve, controllerPort } from '../src/http.ts';
 
 const port = controllerPort;
@@ -113,6 +114,8 @@ test(
     assert.equal(frame.protocol, 1);
     assert.equal(frame.bootId, connection.bootId);
     assert.equal(frame.snapshot.cases.length, 0);
+    assert.equal(frame.snapshot.workflow.state, 'stopped');
+    assert.equal(frame.snapshot.workflow.remoteStatusStale, true);
     const input = {
       requestId: randomUUID(),
       intent: {
@@ -143,6 +146,28 @@ test(
       ).status,
       409,
     );
+    assert.equal(faux.state.callCount, 0);
+    assert.equal(
+      (await post({ requestId: randomUUID(), intent: { type: 'check-now' } })).status,
+      400,
+    );
+    const start = {
+      requestId: randomUUID(),
+      expectedControlVersion: frame.snapshot.workflow.version,
+      intent: { type: 'start-workflow' },
+    };
+    assert.equal(
+      (await fetch(`${base}/v1/commands`, { method: 'POST', body: JSON.stringify(start) })).status,
+      401,
+    );
+    const started = await post(start);
+    assert.equal(started.status, 200);
+    const startReceipt = await started.json();
+    assert.deepEqual(await (await post(start)).json(), startReceipt);
+    assert.equal(
+      (await post({ ...start, requestId: randomUUID(), intent: { type: 'stop-workflow' } })).status,
+      409,
+    );
     let last = frame.sequence;
     for (let n = 0; n < 20; n++) {
       const chunk = new TextDecoder().decode((await reader.read()).value);
@@ -155,6 +180,16 @@ test(
           abort.abort();
           await reader.cancel().catch(() => {});
           assert.equal(faux.state.callCount, 1);
+          assert.equal(update.snapshot.workflow.state, 'running');
+          const stop = await post({
+            requestId: randomUUID(),
+            expectedControlVersion: update.snapshot.workflow.version,
+            intent: { type: 'stop-workflow' },
+          });
+          assert.equal(stop.status, 200);
+          const stopped = await (await fetch(`${base}/v1/snapshot`, { headers })).json();
+          assert.equal(stopped.workflow.state, 'stopped');
+          assert.equal(stopped.workflow.remoteStatusStale, true);
           return;
         }
       }
@@ -182,7 +217,7 @@ test(
     const text = Buffer.from('Scripted browser assertions passed.\n');
     const policy = { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' };
     const application = await serve(() =>
-      Controller.open({
+      openRunningController({
         directory,
         policy,
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),

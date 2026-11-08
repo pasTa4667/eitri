@@ -14,6 +14,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import { NativeCase } from '../src/native.ts';
 import {
@@ -134,7 +135,7 @@ async function fixture(
     },
     ...extra,
   };
-  controller = await Controller.open(options);
+  controller = await openRunningController(options);
   t.after(async () => {
     if (!closed) await controller.close();
     await rm(directory, { recursive: true, force: true });
@@ -151,7 +152,7 @@ async function fixture(
       await controller.close();
     },
     async reopen() {
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
       closed = false;
     },
     async add(id = 'offline') {
@@ -549,11 +550,11 @@ test('offline mode cannot silently downgrade, migrate scripted cases, or change 
   const id = await f.add();
   await f.parked(id);
   await f.close();
-  await assert.rejects(Controller.open({ ...f.options, offlineWorkspace: undefined }), {
+  await assert.rejects(openRunningController({ ...f.options, offlineWorkspace: undefined }), {
     code: 'offline-workspace-required',
   });
   await assert.rejects(
-    Controller.open({
+    openRunningController({
       ...f.options,
       offlineWorkspace: {
         ...offline(),
@@ -571,9 +572,12 @@ test('offline mode cannot silently downgrade, migrate scripted cases, or change 
   const sid = await scripted.add();
   await scripted.parked(sid);
   await scripted.close();
-  await assert.rejects(Controller.open({ ...scripted.options, offlineWorkspace: offline() }), {
-    code: 'offline-workspace-migration-required',
-  });
+  await assert.rejects(
+    openRunningController({ ...scripted.options, offlineWorkspace: offline() }),
+    {
+      code: 'offline-workspace-migration-required',
+    },
+  );
 });
 
 for (const mode of ['missing', 'empty', 'tampered'] as const)
@@ -587,8 +591,8 @@ for (const mode of ['missing', 'empty', 'tampered'] as const)
     else if (mode === 'empty')
       for (const name of await readdir(root)) await rm(join(root, name), { recursive: true });
     else await writeFile(join(root, 'workspace-owner'), '{}');
-    await assert.rejects(Controller.open(f.options));
-    await assert.rejects(Controller.open(f.options));
+    await assert.rejects(openRunningController(f.options));
+    await assert.rejects(openRunningController(f.options));
     if (mode === 'missing') await assert.rejects(lstat(root), { code: 'ENOENT' });
     else if (mode === 'empty') assert.deepEqual(await readdir(root), []);
     else assert.equal(await readFile(join(root, 'workspace-owner'), 'utf8'), '{}');
@@ -723,7 +727,7 @@ test('baseline is copied before Controller.open first awaits', async (t) => {
       return { type: 'infrastructure' };
     },
   };
-  const opening = Controller.open(options);
+  const opening = openRunningController(options);
   config.baseline[0].bytes.fill(120);
   const controller = await opening;
   t.after(async () => {
@@ -807,7 +811,7 @@ for (const mismatch of ['changed-bytes', 'extra-path', 'missing-path'] as const)
       faux.setResponses([call()]);
       let callbacks = 0;
       let observed: string[] = [];
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy,
         offlineWorkspace: offline(),
@@ -928,7 +932,7 @@ for (const point of crashPoints)
       const faux = fauxProvider({ tokensPerSecond: 100000 });
       faux.setResponses([fauxAssistantMessage('No replay')]);
       let callbacks = 0;
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy,
         offlineWorkspace: offline(),

@@ -10,7 +10,7 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
-import { Controller } from '../../src/controller.ts';
+import { openRunningController } from './running-controller.ts';
 import { NativeCase } from '../../src/native.ts';
 import type { DispatchedCheckExecution } from '../../src/native.ts';
 import type { AdmittedCheckRequest, CheckExecution } from '../../src/domain.ts';
@@ -64,7 +64,7 @@ faux.setResponses([
     stopReason: 'toolUse',
   }),
 ]);
-const controller = await Controller.open({
+const controller = await openRunningController({
   directory,
   policy: { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' },
   providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),

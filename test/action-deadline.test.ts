@@ -18,6 +18,7 @@ import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type { AssistantMessageEventStream, AssistantMessageEvent } from '@earendil-works/pi-ai';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { NativeCase } from '../src/native.ts';
 import type { RuntimeHost } from '../src/native.ts';
 import { actionDeadlineAt } from '../src/domain.ts';
@@ -78,7 +79,7 @@ async function fixture(
     providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
     ...extra,
   };
-  let controller = await Controller.open(options);
+  let controller = await openRunningController(options);
   t.after(async () => {
     await controller.close();
     await rm(directory, { recursive: true, force: true });
@@ -90,7 +91,7 @@ async function fixture(
     async restart(change: () => void) {
       await controller.close();
       change();
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
     },
     directory,
     faux,

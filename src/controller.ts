@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { WorkflowGate } from './workflow.ts';
 import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -211,7 +212,8 @@ type Options = {
     request: AdmittedCheckRequest,
     source?: OfflineActionWorkspace,
   ) => Promise<CheckCallbackResult>;
-  issues?: () => Promise<Issue[]>;
+  // Read-only remote adapter; must settle after abort, including owned cleanup.
+  issues?: (signal: AbortSignal) => Promise<Issue[]>;
   fault?: (point: string, caseId: string) => void;
 };
 const openDirectories = new Set<string>();
@@ -222,6 +224,7 @@ export class Controller {
   bootId = randomUUID();
   private db: DatabaseSync;
   private options: Options;
+  private workflow: WorkflowGate;
   private clock: () => number;
   private runtimes = new Map<string, Promise<NativeCase>>();
   private runners = new Map<string, Promise<void>>();
@@ -232,10 +235,13 @@ export class Controller {
   private workerScopes = new Map<Action, WorkerExecutionScope>();
   private workerDrains = new Set<Promise<void>>();
   private workerDrainFailed = false;
+  private nativeDrainFailed = false;
   private workerInspections = new Set<Promise<unknown>>();
   private starting = true;
   private tickScheduled = false;
   private polling = false;
+  private pollRun?: Promise<void>;
+  private pollAbort?: AbortController;
   private sequence = 0;
   private allowance: number;
   private workspaces?: WorkspaceStore;
@@ -249,6 +255,7 @@ export class Controller {
   private constructor(directory: string, db: DatabaseSync, options: Options) {
     this.directory = directory;
     this.db = db;
+    this.workflow = new WorkflowGate(db);
     this.options = options;
     let last = 0;
     this.clock = () => {
@@ -1229,9 +1236,20 @@ export class Controller {
     return c;
   }
 
-  async command(input: unknown): Promise<Receipt> {
+  command(input: unknown): Promise<Receipt> {
+    return this.submitCommand(input);
+  }
+  private async submitCommand(
+    input: unknown,
+    poll?: { version: number; signal: AbortSignal },
+  ): Promise<Receipt> {
     const command = parseCommand(input);
     return this.serial(async () => {
+      if (poll) {
+        poll.signal.throwIfAborted();
+        if (!this.workflow.running || this.workflow.snapshot().version !== poll.version)
+          fail('workflow-stopped');
+      }
       const hash = digest(command);
       const result = this.transaction(() => {
         const old = this.db
@@ -1244,7 +1262,12 @@ export class Controller {
         const i = command.intent;
         let c: Case | undefined;
         let disposition: Receipt['disposition'] = 'accepted';
-        if (i.type === 'investigate') {
+        let workflowVersion: number | undefined;
+        if (i.type === 'start-workflow' || i.type === 'stop-workflow') {
+          workflowVersion = this.workflow.command(i.type, command.expectedControlVersion);
+        } else if (i.type === 'check-now') {
+          this.workflow.admit();
+        } else if (i.type === 'investigate') {
           const guard = this.db
             .prepare('SELECT owner FROM guards WHERE issue_key=?')
             .get(issueKey(i.issue));
@@ -1252,13 +1275,15 @@ export class Controller {
             c = this.get(String(guard.owner));
             disposition = 'existing';
           } else c = this.admit(i.issue);
-        } else if (i.type !== 'check-now') {
+        } else {
           c = this.get(i.caseId);
           if (
             !['pause', 'post-message'].includes(i.type) &&
             command.expectedControlVersion !== c.version
           )
             fail('stale-control-version');
+          if (i.type === 'continue' || i.type === 'retry' || i.type === 'requeue')
+            this.workflow.admit();
           if (i.type === 'pause') {
             if (c.status === 'running') {
               c.status = 'pause-requested';
@@ -1327,7 +1352,7 @@ export class Controller {
         const receipt: Receipt = {
           requestId: command.requestId,
           caseId: c?.id ?? null,
-          version: c?.version ?? null,
+          version: c?.version ?? workflowVersion ?? null,
           disposition,
         };
         this.db
@@ -1341,9 +1366,10 @@ export class Controller {
         await this.deliver(result.caseId);
         if (this.get(result.caseId).native === 'deleting') await this.expire(result.caseId);
       }
+      this.settleWorkflow();
       this.changed();
       this.schedule();
-      if (command.intent.type === 'check-now') void this.poll();
+      if (command.intent.type === 'check-now') void this.poll().catch(() => {});
       return result;
     });
   }
@@ -1450,6 +1476,7 @@ export class Controller {
   }
   private admitAction(id: string, kind: 'model' | 'tool', maxMs: number): Action {
     if (this.closing || this.starting) fail('dispatch-disabled');
+    this.workflow.admit();
     return this.transaction(() => {
       const c = this.get(id);
       const now = this.clock();
@@ -2081,8 +2108,22 @@ export class Controller {
     this.confirmCompletion(action, committed);
     this.changed();
   }
+  private settleWorkflow() {
+    if (this.closing || this.starting) return;
+    if (
+      this.workflow.settle(
+        !this.runners.size &&
+          !this.polling &&
+          !this.workerDrains.size &&
+          !this.workerDrainFailed &&
+          !this.nativeDrainFailed &&
+          !this.db.prepare('SELECT id FROM actions LIMIT 1').get(),
+      )
+    )
+      this.changed();
+  }
   private schedule() {
-    if (this.closing || this.starting || this.tickScheduled) return;
+    if (this.closing || this.starting || !this.workflow.running || this.tickScheduled) return;
     this.tickScheduled = true;
     setImmediate(() => {
       this.tickScheduled = false;
@@ -2091,7 +2132,12 @@ export class Controller {
   }
   private async tick() {
     for (const c of this.all()) {
-      if (this.closing || this.runners.size >= (this.options.capacity ?? 1)) break;
+      if (
+        this.closing ||
+        !this.workflow.running ||
+        this.runners.size >= (this.options.capacity ?? 1)
+      )
+        break;
       if (
         c.status !== 'queued' ||
         c.native !== 'ready' ||
@@ -2101,6 +2147,7 @@ export class Controller {
         continue;
       const runner = this.execute(c.id).finally(() => {
         this.runners.delete(c.id);
+        this.settleWorkflow();
         this.changed();
         this.schedule();
       });
@@ -2110,11 +2157,17 @@ export class Controller {
   }
   private async execute(id: string) {
     let epoch = -1;
+    let native: NativeCase | undefined;
     try {
-      const native = await this.runtime(id);
+      native = await this.runtime(id);
       const c = this.transaction(() => {
         const c = this.get(id);
-        if (this.closing || c.status !== 'queued' || !this.workspaceReady(id))
+        if (
+          this.closing ||
+          !this.workflow.running ||
+          c.status !== 'queued' ||
+          !this.workspaceReady(id)
+        )
           fail('run-not-queued');
         if (c.remainingMs <= 0) {
           this.attention(c, 'allowance-exhausted');
@@ -2143,6 +2196,10 @@ export class Controller {
           latest.accountedAt = null;
           latest.epoch++;
           latest.version++;
+        } else if (latest.status === 'running' && !this.workflow.running) {
+          latest.status = 'queued';
+          latest.epoch++;
+          latest.version++;
         } else if (latest.status === 'running' && latest.epoch === epoch)
           this.attention(
             latest,
@@ -2165,10 +2222,22 @@ export class Controller {
           c.accountedAt = null;
           c.version++;
           c.epoch++;
+        } else if (c.status === 'running' && !this.workflow.running) {
+          this.charge(c);
+          c.status = 'queued';
+          c.accountedAt = null;
+          c.version++;
+          c.epoch++;
         } else if (c.status === 'running' || c.status === 'queued')
           this.attention(c, error instanceof ControlError ? error.code : 'native-execution-error');
         this.save(c);
       });
+    } finally {
+      // A rejected SDK run still owns helpers until reconciliation completes.
+      if (!this.closing && native && !this.workflow.running)
+        await native.reconcile().catch(() => {
+          this.nativeDrainFailed = true;
+        });
     }
   }
   private async recover() {
@@ -2317,19 +2386,58 @@ export class Controller {
       this.changed();
     });
   }
-  async poll() {
-    if (this.polling || this.closing || !this.options.issues) return;
+  poll(): Promise<void> {
+    if (
+      this.polling ||
+      this.closing ||
+      this.starting ||
+      !this.workflow.running ||
+      !this.options.issues
+    )
+      return Promise.resolve();
     this.polling = true;
+    return (this.pollRun = this.runPoll());
+  }
+  private async runPoll() {
+    const abort = new AbortController();
+    this.pollAbort = abort;
+    const version = this.workflow.snapshot().version;
+    const wakeup =
+      this.options.actionWakeup ??
+      ((delay: number, callback: () => void) => {
+        const timer = setTimeout(callback, delay);
+        return () => clearTimeout(timer);
+      });
+    const cancel = wakeup(60_000, () => abort.abort());
     try {
-      const issues = await this.options.issues();
-      for (const issue of issues)
+      const issues = await this.options.issues!(abort.signal);
+      abort.signal.throwIfAborted();
+      // Recheck on the serialized mutation line, not just after the remote await.
+      // One command per issue also lets Stop interleave with a populated batch.
+      for (const issue of issues) {
         if (
-          issue.status === 'unresolved' &&
-          (issue.priority === 'high' || issue.regressed || issue.escalating)
+          issue.status !== 'unresolved' ||
+          !(issue.priority === 'high' || issue.regressed || issue.escalating)
         )
-          await this.command({ requestId: randomUUID(), intent: { type: 'investigate', issue } });
+          continue;
+        try {
+          await this.submitCommand(
+            { requestId: randomUUID(), intent: { type: 'investigate', issue } },
+            { version, signal: abort.signal },
+          );
+        } catch (error) {
+          if (error instanceof ControlError && error.code === 'workflow-stopped') return;
+          throw error;
+        }
+      }
+      abort.signal.throwIfAborted();
+      if (this.workflow.snapshot().version === version) this.workflow.refreshed();
+      this.changed();
     } finally {
+      cancel();
       this.polling = false;
+      this.pollAbort = undefined;
+      this.settleWorkflow();
     }
   }
   async artifact(caseId: string, artifactId: string) {
@@ -2377,6 +2485,7 @@ export class Controller {
       bootId: this.bootId,
       sequence: this.sequence,
       mode: 'scripted',
+      workflow: this.workflow.snapshot(),
       cases,
       selected,
     };
@@ -2423,6 +2532,7 @@ export class Controller {
     const cleanup = () => {
       if (this.workerScopes.get(action) === scope) this.workerScopes.delete(action);
       this.workerDrains.delete(drainage);
+      this.settleWorkflow();
     };
     void drainage
       .then(cleanup, () => {
@@ -2435,6 +2545,7 @@ export class Controller {
   close(): Promise<void> {
     if (this.closure) return this.closure;
     this.closing = true;
+    this.pollAbort?.abort();
     for (const [action, scope] of this.workerScopes) this.revokeWorkerScope(action, scope);
     return (this.closure = this.drainClose());
   }
@@ -2444,6 +2555,7 @@ export class Controller {
       [...this.runtimes.values()].map(async (p) => (await p).close()),
     );
     await Promise.allSettled(this.runners.values());
+    await Promise.allSettled([this.pollRun]);
     await this.workspaceQueue;
     const workersClosed = await Promise.allSettled(this.workerDrains);
     await Promise.allSettled(this.workerInspections);
@@ -2451,7 +2563,8 @@ export class Controller {
     this.watchers.clear();
     this.db.close();
     openDirectories.delete(this.directory);
-    if (closed.some((result) => result.status === 'rejected')) fail('native-close-failed');
+    if (this.nativeDrainFailed || closed.some((result) => result.status === 'rejected'))
+      fail('native-close-failed');
     if (this.workerDrainFailed || workersClosed.some((result) => result.status === 'rejected'))
       fail('worker-close-failed');
     if (workspaceClosed.some((result) => result.status === 'rejected'))

@@ -146,6 +146,7 @@ export class NativeCase {
   private closing = false;
   private closure?: Promise<void>;
   private modelRuns = new Set<Promise<void>>();
+  private modelDrainFailed = false;
   constructor(harness: Harness, root: Conversation, host: RuntimeHost, store: ArtifactStore) {
     this.harness = harness;
     this.root = root;
@@ -223,6 +224,7 @@ export class NativeCase {
           try {
             await drain();
           } catch (error) {
+            native.modelDrainFailed = true;
             // Only a trusted adapter's fixed ControlError may classify auth failure.
             cleanupFailed =
               error instanceof ControlError && error.code === 'sign-in-required'
@@ -946,6 +948,7 @@ export class NativeCase {
   async reconcile() {
     await this.root.abort(context, { background: true });
     await Promise.all(this.modelRuns);
+    if (this.modelDrainFailed) fail('native-cleanup-incomplete');
   }
   close(): Promise<void> {
     if (this.closure) return this.closure;

@@ -56,7 +56,14 @@ export type Case = {
   failedCandidate: string | null;
   simulated: boolean;
 };
+export type Workflow = {
+  state: 'stopped' | 'running' | 'stopping';
+  version: number;
+  remoteStatusStale: boolean;
+};
 export type Intent =
+  | { type: 'start-workflow' }
+  | { type: 'stop-workflow' }
   | { type: 'investigate'; issue: Issue }
   | {
       type: 'pause' | 'continue' | 'retry' | 'dismiss' | 'requeue' | 'details-cleanup';
@@ -80,6 +87,7 @@ export type Snapshot = {
   bootId: string;
   sequence: number;
   mode: 'scripted';
+  workflow: Workflow;
   cases: Case[];
   selected: {
     case: Case;
@@ -274,6 +282,8 @@ export function parseCommand(value: unknown): Command {
   const allowed: Record<string, string[]> = {
     investigate: ['type', 'issue'],
     'check-now': ['type'],
+    'start-workflow': ['type'],
+    'stop-workflow': ['type'],
     'post-message': ['type', 'caseId', 'text'],
     pause: ['type', 'caseId'],
     continue: ['type', 'caseId'],
@@ -299,7 +309,7 @@ export function parseCommand(value: unknown): Command {
       typeof issue.escalating !== 'boolean'
     )
       return fail('invalid-issue');
-  } else if (i.type !== 'check-now') {
+  } else if (!['check-now', 'start-workflow', 'stop-workflow'].includes(i.type)) {
     if (!uuid(i.caseId)) return fail('invalid-case');
     if (i.type === 'post-message' && !text(i.text)) return fail('invalid-message');
     if (['retry', 'dismiss', 'requeue'].includes(i.type) && !text(i.note, 512))

@@ -12,6 +12,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import type { FrozenBrowserRequest } from '../src/frozen-browser.ts';
 import { digest } from '../src/domain.ts';
@@ -234,7 +235,7 @@ export async function fixture(
       await rm(root, { recursive: true, force: true });
     }
   });
-  controller = await Controller.open(options);
+  controller = await openRunningController(options);
   return {
     root,
     directory,
@@ -248,7 +249,7 @@ export async function fixture(
       closed = true;
     },
     async reopen() {
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
       closed = false;
     },
     async add() {

@@ -13,6 +13,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
 import { Controller } from '../../src/controller.ts';
+import { openRunningController } from '../helpers/running-controller.ts';
 import type {
   OfflineActionWorkspace,
   WorkerExecutionFactsObservation,
@@ -330,7 +331,7 @@ for (const scenario of scenarios)
           if (point === 'after-model-action-receipt') counters.modelRetirements++;
         },
       };
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
       const receipt = await controller.command({
         requestId: randomUUID(),
         intent: {
@@ -584,7 +585,7 @@ for (const scenario of scenarios)
       await assertOwnedAbsent(root, binding.ownerId, run, pinnedBase);
       const savedCounters = { ...counters };
       await closeController();
-      controller = await Controller.open({
+      controller = await openRunningController({
         ...options,
         providerForCase: () => {
           const faux = fauxProvider();

@@ -269,6 +269,12 @@ async function runRepair(
     check();
     await reconcileNativeResources(store);
     controller = await Controller.open(options);
+    // This bounded harness is already explicitly opted in; restart is never activation.
+    await controller.command({
+      requestId: randomUUID(),
+      expectedControlVersion: (await controller.snapshot()).workflow.version,
+      intent: { type: 'start-workflow' },
+    });
   };
   const view = async (id) => (await controller.snapshot({ selected: id })).selected;
   const counters = (s) => [s.case.usedMs, s.case.remainingMs, s.case.attempt, s.case.repairs];

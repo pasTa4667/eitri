@@ -11,6 +11,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { repositoryId, virtualPath, sha256 } from '../src/workspace.ts';
 import { checksum } from '../src/artifacts.ts';
 
@@ -124,7 +125,7 @@ for (const mode of [
         };
       },
     } satisfies Parameters<typeof Controller.open>[0];
-    controller = await Controller.open(options);
+    controller = await openRunningController(options);
     t.after(async () => {
       await controller.close();
       await rm(directory, { recursive: true, force: true });
@@ -193,7 +194,7 @@ for (const mode of [
     }
     const before = selected;
     await controller.close();
-    controller = await Controller.open(options);
+    controller = await openRunningController(options);
     const reopened = (await controller.snapshot({ selected: id! })).selected!;
     assert.deepEqual(reopened.checks, before.checks);
     assert.equal(reopened.case.candidate, before.case.candidate);

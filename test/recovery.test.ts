@@ -6,6 +6,7 @@ import { mkdtemp, realpath, rm, readdir, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
 
 for (const mode of ['model', 'paused-model', 'tool', 'tool-receipt'])
@@ -49,7 +50,7 @@ for (const mode of ['model', 'paused-model', 'tool', 'tool-receipt'])
       await exit;
       const faux = fauxProvider({ tokensPerSecond: 100000 });
       faux.setResponses([fauxAssistantMessage('Recovered without fabricated progress')]);
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy: { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' },
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -113,7 +114,7 @@ for (const point of ['after-artifact-blobs', 'after-artifact-manifests', 'after-
       child.kill('SIGKILL');
       await exit;
       const faux = fauxProvider();
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy: { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' },
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),

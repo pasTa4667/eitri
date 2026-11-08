@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { NativeCase } from '../src/native.ts';
 import { nativeFixtureProvider, openNativeFixtureController } from './helpers/pi-native.mjs';
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 
 const policy = { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' };
 const issue = {
@@ -167,7 +167,7 @@ for (const mode of [
             'queued',
           );
         if (closing)
-          await assert.rejects(Controller.open(options), {
+          await assert.rejects(openRunningController(options), {
             code: 'controller-already-open',
           });
       } finally {

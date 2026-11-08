@@ -1,4 +1,4 @@
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import {
   fauxProvider,
   fauxAssistantMessage,
@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 const [directory, mode] = process.argv.slice(2);
 const hold = () => new Promise<never>(() => {});
-const controller = await Controller.open({
+const controller = await openRunningController({
   directory,
   policy: { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' },
   providerForCase: (id) => {

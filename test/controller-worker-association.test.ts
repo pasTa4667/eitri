@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
 import { digest } from '../src/domain.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
@@ -250,7 +250,7 @@ test('pre-await configuration snapshot and immutable binding reject changed or o
       baseline: offline.baseline.map((file) => ({ ...file, bytes: Buffer.from(file.bytes) })),
     },
   };
-  const opening = Controller.open(options);
+  const opening = openRunningController(options);
   options.offlineWorkerJournal.ownerId = randomUUID();
   options.offlineWorkerJournal.directory = '/missing';
   options.offlineWorkspace.baseline[0].bytes.fill(0);
@@ -263,7 +263,7 @@ test('pre-await configuration snapshot and immutable binding reject changed or o
     { offlineWorkerJournal: { ...binding, directory: join(f.root, 'other') } },
     { offlineWorkspace: undefined },
   ])
-    await assert.rejects(Controller.open({ ...f.options, ...change }));
+    await assert.rejects(openRunningController({ ...f.options, ...change }));
   await f.reopen();
   const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
   assert.deepEqual(
@@ -290,7 +290,7 @@ test('new bindings require independent verified ownership before persistence or 
     { ...binding, ownerId: randomUUID() },
     { ...binding, configurationDigest: 'f'.repeat(64) },
   ]) {
-    await assert.rejects(Controller.open({ ...f.options, offlineWorkerJournal: bad }), {
+    await assert.rejects(openRunningController({ ...f.options, offlineWorkerJournal: bad }), {
       code: 'worker-journal-identity-mismatch',
     });
     const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
@@ -307,7 +307,11 @@ test('new bindings require independent verified ownership before persistence or 
     await journal.close();
   }
   await assert.rejects(
-    Controller.open({ ...f.options, offlineWorkspace: undefined, offlineWorkerJournal: binding }),
+    openRunningController({
+      ...f.options,
+      offlineWorkspace: undefined,
+      offlineWorkerJournal: binding,
+    }),
     { code: 'invalid-offline-worker-journal' },
   );
   await f.reopen();
@@ -569,7 +573,7 @@ test('malformed binding options reject before any directory is created', async (
     const options = { ...f.options, directory };
     Reflect.set(options, 'offlineWorkerJournal', value);
     await assert.rejects(
-      Controller.open(options),
+      openRunningController(options),
       /invalid-offline-worker-journal|invalid-workspace-hash/,
     );
     await assert.rejects(readFile(join(directory, 'catalogue.sqlite')), { code: 'ENOENT' });
@@ -688,7 +692,7 @@ test('settled historical cleanup is detached and startup journal failure precede
   await f.close();
   const saved = join(f.root, 'saved-journal');
   await rename(f.journalDirectory, saved);
-  await assert.rejects(Controller.open(f.options), { code: 'ENOENT' });
+  await assert.rejects(openRunningController(f.options), { code: 'ENOENT' });
   assert.deepEqual(sources(f.directory), beforeSources);
   const catalogue = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
   assert.deepEqual(

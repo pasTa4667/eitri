@@ -13,6 +13,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
 import { Controller } from '../../src/controller.ts';
+import { openRunningController } from '../helpers/running-controller.ts';
 import { digest } from '../../src/domain.ts';
 import type { AdmittedCheckRequest } from '../../src/domain.ts';
 import { captureProfileNameFixture } from '../../src/fixture-profile-name.ts';
@@ -225,7 +226,7 @@ test(
         if (point === 'after-model-action-receipt') counters.models++;
       },
     };
-    controller = await Controller.open(options);
+    controller = await openRunningController(options);
     const command = await controller.command({
       requestId: randomUUID(),
       intent: {
@@ -456,7 +457,7 @@ test(
     const savedCounters = { ...counters };
     await controller.close();
     controller = undefined;
-    controller = await Controller.open({
+    controller = await openRunningController({
       ...options,
       providerForCase: () => {
         const faux = fauxProvider();

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import type { FrozenBrowserAcceptance, FrozenBrowserConsumption } from '../src/frozen-browser.ts';
@@ -172,7 +173,7 @@ test('literal consumption opt-in requires all prerequisites and is captured befo
   for (const value of [false, null, 0, 1, 'true', {}, Promise.resolve(true)]) {
     const options = { ...f.options };
     Reflect.set(options, 'offlineWorkerConsumption', value);
-    await assert.rejects(Controller.open(options), /invalid-offline-worker-consumption/);
+    await assert.rejects(openRunningController(options), /invalid-offline-worker-consumption/);
   }
   for (const change of [
     { offlineWorkspace: undefined },
@@ -180,7 +181,7 @@ test('literal consumption opt-in requires all prerequisites and is captured befo
     { offlineWorkerAcceptance: undefined },
   ])
     await assert.rejects(
-      Controller.open({
+      openRunningController({
         ...f.options,
         offlineWorkerAcceptance: true,
         offlineWorkerConsumption: true,
@@ -200,7 +201,7 @@ test('literal consumption opt-in requires all prerequisites and is captured befo
       return { type: 'infrastructure' as const };
     },
   };
-  const opening = Controller.open(options);
+  const opening = openRunningController(options);
   Reflect.set(options, 'offlineWorkerConsumption', false);
   controller = await opening;
   try {

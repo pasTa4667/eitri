@@ -11,6 +11,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { Check, Case } from '../src/domain.ts';
 
 const policy = { project: 'demo', environment: 'demo', repository: 'eitri-test-web-app' };
@@ -59,7 +60,7 @@ test('pause during asynchronous auth is checked at the actual provider dispatch'
       },
     },
   };
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     providerForCase: () => ({ provider, modelId: faux.getModel().id }),
@@ -100,7 +101,7 @@ test('auth waiting is bounded by the allowance and cannot dispatch after timeout
       },
     },
   };
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     allowanceMs: 30,
@@ -172,7 +173,7 @@ for (const mode of ['stored', 'stale', 'missing', 'corrupt', 'fabricated', 'empt
       );
     };
     faux.setResponses(Array.from({ length: 25 }, () => step));
-    controller = await Controller.open({
+    controller = await openRunningController({
       directory,
       policy,
       providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -268,7 +269,7 @@ test('initial failed validation permits two repair candidates, not two arbitrary
     return fauxAssistantMessage(fauxToolCall('run_check', { kind }), { stopReason: 'toolUse' });
   };
   faux.setResponses(Array.from({ length: 25 }, () => step));
-  controller = await Controller.open({
+  controller = await openRunningController({
     directory,
     policy,
     providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),

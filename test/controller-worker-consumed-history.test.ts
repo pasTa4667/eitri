@@ -6,6 +6,7 @@ import { lstat, readdir, readFile, rename, writeFile, rm } from 'node:fs/promise
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type {
   OfflineActionWorkspace,
   WorkerConsumedHistoryObservation,
@@ -629,7 +630,7 @@ for (const stage of ['acquisition', 'guard'] as const)
     const catalogue = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
     assert.equal(catalogue.prepare('SELECT id FROM cases WHERE id=?').get(id)?.id, id);
     catalogue.close();
-    await assert.rejects(Controller.open(f.options), /controller-already-open/);
+    await assert.rejects(openRunningController(f.options), /controller-already-open/);
     await assert.rejects(
       FrozenBrowserValidator.readHistoricalSelection({
         directory: f.journalDirectory,

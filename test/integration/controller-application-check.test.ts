@@ -11,6 +11,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../../src/controller.ts';
+import { openRunningController } from '../helpers/running-controller.ts';
 import type { WorkerConsumedHistoryObservation } from '../../src/controller.ts';
 import type { Snapshot } from '../../src/domain.ts';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
@@ -198,7 +199,7 @@ for (const target of [
           return { provider: faux.provider, modelId: faux.getModel().id };
         },
       };
-      controller = await Controller.open(options);
+      controller = await openRunningController(options);
       const receipt = await controller.command({
         requestId: randomUUID(),
         intent: {
@@ -273,7 +274,7 @@ for (const target of [
       const calls = { turns, callbacks };
       await controller.close();
       controller = undefined;
-      controller = await Controller.open({
+      controller = await openRunningController({
         ...options,
         providerForCase: () => {
           const faux = fauxProvider();

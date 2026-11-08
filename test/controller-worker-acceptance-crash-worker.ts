@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import {
   offline,
   policy,
@@ -10,7 +11,7 @@ import {
 const [directory, binding, point] = process.argv.slice(2);
 let callbacks = 0;
 const original = DatabaseSync.prototype.exec;
-const controller: Controller = await Controller.open({
+const controller: Controller = await openRunningController({
   directory,
   policy,
   offlineWorkspace: offline(),

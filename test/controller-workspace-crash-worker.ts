@@ -5,7 +5,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import { repositoryId, virtualPath, sha256 } from '../src/workspace.ts';
 
 const [directory, point] = process.argv.slice(2);
@@ -42,7 +42,7 @@ const respond: FauxResponseStep = async () => {
   );
 };
 faux.setResponses(Array.from({ length: 20 }, () => respond));
-const controller = await Controller.open({
+const controller = await openRunningController({
   directory,
   policy,
   offlineWorkspace: {

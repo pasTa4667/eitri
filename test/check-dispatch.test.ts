@@ -14,6 +14,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type {
   Action,
   AdmittedCheckRequest,
@@ -97,7 +98,7 @@ test('callback receives its actual admitted action and a frozen scalar request w
   let request: AdmittedCheckRequest | undefined;
   const source = receipt();
   let mutateOnClock = false;
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     allowanceMs: 70000,
@@ -189,7 +190,7 @@ test('capacity two dispatches separate requests and records only each owning cas
   const entered = deferred<void>(),
     release = deferred<void>();
   const routes = new Map<string, ReturnType<typeof fauxProvider>>();
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     capacity: 2,
@@ -253,7 +254,7 @@ for (const field of [
     faux.setResponses([checkCall()]);
     let now = 1000,
       calls = 0;
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       directory,
       policy,
       clock: () => now,
@@ -352,7 +353,7 @@ for (const type of stops)
         );
       };
       faux.setResponses(Array.from({ length: 20 }, () => step));
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy,
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -419,7 +420,7 @@ for (const type of stops)
       assert.equal(owned.caseId, command.caseId);
       assert.equal(owned.disposition, 'existing');
       await controller.close();
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy,
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -492,7 +493,7 @@ for (const [index, value] of malformed.entries())
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'eitri-check-invalid-')));
     const faux = fauxProvider({ tokensPerSecond: 100000 });
     faux.setResponses([checkCall()]);
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       directory,
       policy,
       providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -624,7 +625,7 @@ for (const { name, value } of malformedOwnKeys)
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'eitri-check-own-keys-')));
     const faux = fauxProvider({ tokensPerSecond: 100000 });
     faux.setResponses([checkCall(), fauxAssistantMessage('Done')]);
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       directory,
       policy,
       providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -669,7 +670,7 @@ test('timed-out callback cannot change a completed result from a newer Retry epo
   const release = deferred<CheckExecution>();
   const returned = deferred<void>();
   const requests: AdmittedCheckRequest[] = [];
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     allowanceMs: 500,
@@ -780,7 +781,7 @@ for (const mode of [
     let now = 1000,
       calls = 0;
     let controller: Controller, request: AdmittedCheckRequest | undefined;
-    controller = await Controller.open({
+    controller = await openRunningController({
       directory,
       policy,
       ...(mode.includes('expired-return') ? { clock: () => now } : {}),
@@ -894,7 +895,7 @@ for (const pause of [false, true])
       child.kill('SIGKILL');
       await exit;
       const faux = fauxProvider();
-      controller = await Controller.open({
+      controller = await openRunningController({
         directory,
         policy,
         providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -920,7 +921,7 @@ for (const passed of [true, false])
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'eitri-check-baseline-pause-')));
     const faux = fauxProvider({ tokensPerSecond: 100000 });
     faux.setResponses([checkCall('baseline')]);
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       directory,
       policy,
       providerForCase: () => ({ provider: faux.provider, modelId: faux.getModel().id }),
@@ -958,7 +959,7 @@ test('native write guard rejects expiry between callback admission and evidence 
   faux.setResponses([checkCall()]);
   let returned = false,
     readings = 0;
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     directory,
     policy,
     clock: () => (returned && ++readings >= 2 ? 61000 : 1000),

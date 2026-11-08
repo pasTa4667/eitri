@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
@@ -114,11 +115,11 @@ test('acceptance opt-in is absent or literal true with both prerequisites, snaps
   for (const value of [false, null, 0, 1, 'true', {}, Promise.resolve(true)]) {
     const options = { ...f.options };
     Reflect.set(options, 'offlineWorkerAcceptance', value);
-    await assert.rejects(Controller.open(options), /invalid-offline-worker-acceptance/);
+    await assert.rejects(openRunningController(options), /invalid-offline-worker-acceptance/);
   }
   for (const change of [{ offlineWorkspace: undefined }, { offlineWorkerJournal: undefined }])
     await assert.rejects(
-      Controller.open({ ...f.options, ...change, offlineWorkerAcceptance: true }),
+      openRunningController({ ...f.options, ...change, offlineWorkerAcceptance: true }),
       /offline-worker-acceptance-configuration-required/,
     );
   let controller!: Controller;
@@ -132,7 +133,7 @@ test('acceptance opt-in is absent or literal true with both prerequisites, snaps
       return { type: 'infrastructure' as const };
     },
   };
-  const opening = Controller.open(options);
+  const opening = openRunningController(options);
   Reflect.set(options, 'offlineWorkerAcceptance', false);
   controller = await opening;
   try {

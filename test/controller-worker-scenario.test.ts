@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Controller } from '../src/controller.ts';
+import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineWorkspaceOptions } from '../src/controller.ts';
 import { digest } from '../src/domain.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
@@ -98,7 +98,7 @@ for (const workerScenarioId of [
       const savedSources = sources(f.directory);
       await f.close();
       await assert.rejects(
-        Controller.open({
+        openRunningController({
           ...f.options,
           offlineWorkspace: {
             ...offline(),
@@ -123,7 +123,7 @@ test('one selector read and baseline copy before the first await resist immediat
   const config = offline();
   const f = await fixture(t);
   await f.close();
-  const opening = Controller.open({
+  const opening = openRunningController({
     ...f.options,
     directory: join(f.root, 'captured-controller'),
     offlineWorkspace: {
@@ -161,7 +161,7 @@ for (const value of [null, '', 'other', 1, true, {}, [], new String('profile-nam
     const f = await fixture(t);
     await f.close();
     await assert.rejects(
-      Controller.open({
+      openRunningController({
         ...f.options,
         offlineWorkspace: {
           ...offline(),
@@ -182,7 +182,7 @@ for (const workerScenarioId of [
     const f = await fixture(t);
     await f.close();
     await assert.rejects(
-      Controller.open({
+      openRunningController({
         ...f.options,
         offlineWorkspace: { ...offline(), workerScenarioId },
         offlineWorkerJournal: undefined,
@@ -198,7 +198,7 @@ test('source-only omission and explicit undefined remain valid and default-equiv
     'bb068ea61113578ffd05d60a573ef9acbf07bab9eec3728dba7f568e493ebede',
   );
   await f.close();
-  const controller = await Controller.open({
+  const controller = await openRunningController({
     ...f.options,
     offlineWorkspace: { ...offline(), workerScenarioId: undefined },
   });
@@ -210,7 +210,7 @@ for (const initial of [undefined, 'profile-name-v1'] as const)
     const f = await fixture(t, { offlineWorkspace: { ...offline(), workerScenarioId: initial } });
     await f.close();
     await assert.rejects(
-      Controller.open({
+      openRunningController({
         ...f.options,
         offlineWorkspace: {
           ...offline(),
@@ -227,7 +227,7 @@ test('omitted, undefined and explicit synthetic share an established source iden
   const f = await fixture(t);
   await f.close();
   for (const workerScenarioId of [undefined, 'synthetic-click-v1'] as const) {
-    const controller = await Controller.open({
+    const controller = await openRunningController({
       ...f.options,
       offlineWorkspace: { ...offline(), workerScenarioId },
     });
