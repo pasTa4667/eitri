@@ -170,12 +170,36 @@ struct ArtifactContext {
     generation: u64,
     selected: Selected,
 }
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowState {
+    Stopped,
+    Running,
+    Stopping,
+}
+impl WorkflowState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stopped => "Stopped",
+            Self::Running => "Running",
+            Self::Stopping => "Stopping · draining actions and helpers",
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workflow {
+    pub state: WorkflowState,
+    pub version: u64,
+    pub remote_status_stale: bool,
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub protocol: u64,
     pub boot_id: String,
     pub mode: String,
+    pub workflow: Workflow,
     pub cases: Vec<Session>,
     pub selected: Option<Selected>,
 }
@@ -199,7 +223,9 @@ struct Connection {
 pub struct Update {
     pub snapshot: Option<Snapshot>,
     pub status: String,
-    pub acknowledgments: Vec<(String, bool)>,
+    pub acknowledgments: Vec<(String, Result<(), &'static str>)>,
+    workflow: Option<(String, Workflow)>,
+    observed_workflow: Option<(String, u64)>,
     pub artifact_view: Option<ArtifactView>,
     pub artifact_revision: u64,
     context: Option<ArtifactContext>,
@@ -210,11 +236,25 @@ impl Update {
         self.artifact_revision += 1;
     }
     fn disconnect(&mut self) {
+        self.workflow = None;
         self.context = None;
         self.clear_artifact();
         self.status = "Disconnected · retrying".into();
     }
     fn apply_snapshot(&mut self, view: Snapshot, generation: u64, selected: &Option<String>) {
+        // R1 persists and increments workflow versions across boots. Keep this fence on disconnect.
+        if self
+            .observed_workflow
+            .as_ref()
+            .is_some_and(|(boot, version)| {
+                view.workflow.version < *version
+                    || (view.workflow.version == *version && view.boot_id != *boot)
+            })
+        {
+            return;
+        }
+        self.observed_workflow = Some((view.boot_id.clone(), view.workflow.version));
+        self.workflow = Some((view.boot_id.clone(), view.workflow.clone()));
         self.context = view
             .selected
             .as_ref()
@@ -254,7 +294,7 @@ impl Update {
 }
 enum Job {
     Refresh(u64),
-    Command(Value),
+    Command(Value, Option<String>),
 }
 pub struct Client {
     jobs: mpsc::SyncSender<Job>,
@@ -382,7 +422,12 @@ fn fetch_artifact(agent: &ureq::Agent, c: &Connection, a: &Artifact) -> Result<A
     }
 }
 fn valid(snapshot: &Snapshot, c: &Connection) -> bool {
-    snapshot.protocol == 1 && snapshot.boot_id == c.boot_id && snapshot.mode == "scripted"
+    snapshot.protocol == 1
+        && snapshot.boot_id == c.boot_id
+        && snapshot.mode == "scripted"
+        && (1..=9_007_199_254_740_991).contains(&snapshot.workflow.version)
+        && (snapshot.workflow.state == WorkflowState::Running
+            || snapshot.workflow.remote_status_stale)
 }
 fn selected_path(selection: &Arc<Mutex<Option<String>>>, route: &str) -> String {
     let selected = selection.lock().unwrap();
@@ -487,40 +532,45 @@ impl Client {
                                 }
                             }
                         }
-                        Job::Command(body) => {
+                        Job::Command(body, boot_id) => {
                             let id = body["requestId"].as_str().unwrap_or_default().to_owned();
-                            let mut result = false;
+                            let mut result = Err(
+                                "Command not confirmed. Draft retained; refresh state before retrying.",
+                            );
                             for _ in 0..3 {
                                 let Ok(c) = connection(&path) else {
                                     thread::sleep(Duration::from_millis(200));
                                     continue;
                                 };
+                                if boot_id.as_ref().is_some_and(|boot| *boot != c.boot_id) {
+                                    result = Err(
+                                        "Controller restarted. Refresh and explicitly Start again.",
+                                    );
+                                    break;
+                                }
                                 let response = agent
                                     .post(format!("{}/v1/commands", c.url))
                                     .header("authorization", format!("Bearer {}", c.capability))
                                     .header("content-type", "application/json")
                                     .send(body.to_string().as_bytes());
                                 if let Ok(mut response) = response {
-                                    if response.status() == 200
-                                        && let Ok(text) = response
-                                            .body_mut()
-                                            .with_config()
-                                            .limit(4096)
-                                            .read_to_string()
+                                    let status = response.status().as_u16();
+                                    if let Ok(text) = response
+                                        .body_mut()
+                                        .with_config()
+                                        .limit(4096)
+                                        .read_to_string()
                                         && let Ok(receipt) = serde_json::from_str::<Value>(&text)
                                     {
-                                        result = receipt["requestId"] == id;
+                                        result = command_result(status, &receipt, &id);
                                     }
                                     break;
                                 }
                             }
                             let mut u = update.lock().unwrap();
                             u.acknowledgments.push((id, result));
-                            if !result {
+                            if result.is_err() {
                                 u.disconnect();
-                                u.status =
-                                    "Command not confirmed · draft retained; refresh before retry"
-                                        .into();
                             }
                         }
                     }
@@ -654,7 +704,27 @@ impl Client {
         if let Some(v) = version {
             body["expectedControlVersion"] = json!(v);
         }
-        self.jobs.try_send(Job::Command(body)).map_err(|_| ())?;
+        let boot_id = if matches!(
+            body["intent"]["type"].as_str(),
+            Some("start-workflow" | "stop-workflow")
+        ) {
+            let update = self.update.lock().unwrap();
+            let (boot, workflow) = update.workflow.as_ref().ok_or(())?;
+            let expected_state = if body["intent"]["type"] == "start-workflow" {
+                WorkflowState::Stopped
+            } else {
+                WorkflowState::Running
+            };
+            if version != Some(workflow.version) || workflow.state != expected_state {
+                return Err(());
+            }
+            Some(boot.clone())
+        } else {
+            None
+        };
+        self.jobs
+            .try_send(Job::Command(body, boot_id))
+            .map_err(|_| ())?;
         Ok(id)
     }
 }
@@ -664,6 +734,35 @@ impl Drop for Client {
         self.update.lock().unwrap().disconnect();
     }
 }
+
+fn command_result(status: u16, receipt: &Value, id: &str) -> Result<(), &'static str> {
+    if status == 200
+        && receipt["requestId"] == id
+        && matches!(
+            receipt["disposition"].as_str(),
+            Some("accepted" | "existing")
+        )
+    {
+        return Ok(());
+    }
+    Err(match receipt["error"].as_str() {
+        Some("stale-control-version") => "State changed. Refresh before retrying the command.",
+        Some("workflow-stopped") => "Workflow is stopped. Use global Start before continuing work.",
+        Some("workflow-stopping") => "Workflow is Stopping. Wait for actions and helpers to drain.",
+        Some("sign-in-required") => "Sign-in required. Complete supported login before Start.",
+        Some("workflow-not-ready") => {
+            "Workflow not ready. Check controller prerequisites before Start."
+        }
+        Some("controller-unavailable") => "Controller unavailable. Reconnect before Start.",
+        _ => {
+            "Controller refused or did not confirm the command. Check readiness and refresh before retrying; draft retained."
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "workflow_tests.rs"]
+mod workflow_tests;
 
 #[cfg(test)]
 #[path = "artifact_tests.rs"]
@@ -709,8 +808,11 @@ mod tests {
             std::env::temp_dir().join(format!("eitri-native-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
         let directory = fs::canonicalize(directory).unwrap();
-        let child = Command::new("node")
-            .args(["--input-type=module", "-e", artifact_tests::CONTROLLER])
+        let spawn = || {
+            Command::new("node")
+            .args(["--input-type=module", "-e", &artifact_tests::CONTROLLER
+                .replace("import { openRunningController } from './test/helpers/running-controller.ts';", "import { Controller } from './src/controller.ts';")
+                .replace("openRunningController({", "Controller.open({")])
             .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -719,17 +821,50 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
-        let running = Running {
-            child,
+            .unwrap()
+        };
+        let mut running = Running {
+            child: spawn(),
             directory: directory.clone(),
         };
         let client = Client::new(directory.join("connection.json"));
-        snapshot(&client, |v| v.cases.is_empty());
+        let initial = snapshot(&client, |v| v.cases.is_empty());
+        assert_eq!(initial.workflow.state, WorkflowState::Stopped);
+        assert!(initial.workflow.remote_status_stale);
+        client
+            .command(
+                json!({"type":"start-workflow"}),
+                Some(initial.workflow.version),
+            )
+            .unwrap();
+        snapshot(&client, |v| v.workflow.state == WorkflowState::Running);
         client.command(json!({"type":"check-now"}), None).unwrap();
         let view = snapshot(&client, |v| {
             v.cases.len() == 2 && v.cases.iter().all(|c| c.status == "needs-attention")
         });
+        client
+            .command(json!({"type":"stop-workflow"}), Some(view.workflow.version))
+            .unwrap();
+        let stopped = snapshot(&client, |v| v.workflow.state == WorkflowState::Stopped);
+        assert!(stopped.workflow.remote_status_stale);
+        let refused = client.command(json!({"type":"check-now"}), None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let result = client
+                .update
+                .lock()
+                .unwrap()
+                .acknowledgments
+                .iter()
+                .find(|(id, _)| id == &refused)
+                .map(|(_, result)| *result);
+            if let Some(result) = result {
+                assert!(result.unwrap_err().starts_with("Workflow is stopped"));
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing stopped rejection");
+            thread::sleep(Duration::from_millis(10));
+        }
         let case = view.cases[0].clone();
         client.select(Some(case.id.clone()));
         let view = snapshot(&client, |v| {
@@ -760,7 +895,7 @@ mod tests {
                 .unwrap()
                 .acknowledgments
                 .iter()
-                .any(|(id, ok)| id == &request_id && *ok)
+                .any(|(id, result)| id == &request_id && result.is_ok())
         );
         drop(client);
         let reopened = Client::new(directory.join("connection.json"));
@@ -768,6 +903,11 @@ mod tests {
         let view = snapshot(&reopened, |v| {
             v.selected.as_ref().is_some_and(|s| s.case.id == case.id)
         });
+        assert_eq!(
+            view.workflow.state,
+            WorkflowState::Stopped,
+            "reconnect cannot Start work"
+        );
         assert_eq!(
             view.selected.as_ref().unwrap().case.remaining_ms,
             case.remaining_ms
@@ -813,7 +953,24 @@ mod tests {
             )
             .is_err()
         );
+        let stopped = snapshot(&reopened, |v| v.workflow.state == WorkflowState::Stopped);
+        reopened
+            .command(
+                json!({"type":"start-workflow"}),
+                Some(stopped.workflow.version),
+            )
+            .unwrap();
+        let previous = snapshot(&reopened, |v| v.workflow.state == WorkflowState::Running);
         drop(reopened);
+        running.child.kill().unwrap();
+        running.child.wait().unwrap();
+        running.child = spawn();
+        let restarted = Client::new(directory.join("connection.json"));
+        let reset = snapshot(&restarted, |v| v.boot_id != previous.boot_id);
+        assert_eq!(reset.workflow.state, WorkflowState::Stopped);
+        assert!(reset.workflow.remote_status_stale);
+        assert!(reset.workflow.version > previous.workflow.version);
+        drop(restarted);
         drop(running);
     }
 }

@@ -39,6 +39,15 @@ fn paused_detail<'a>(
     cx: &'a mut TestAppContext,
     directory: &PrivateDirectory,
 ) -> (Session, String, Entity<Operator>, &'a mut VisualTestContext) {
+    detail_with_workflow(cx, directory, WorkflowState::Running, true)
+}
+
+fn detail_with_workflow<'a>(
+    cx: &'a mut TestAppContext,
+    directory: &PrivateDirectory,
+    state: WorkflowState,
+    connected: bool,
+) -> (Session, String, Entity<Operator>, &'a mut VisualTestContext) {
     let case = Session {
         id: "11111111-1111-4111-8111-111111111111".into(),
         issue: json!({"title": "Paused investigation with recorded checks"}),
@@ -80,12 +89,22 @@ fn paused_detail<'a>(
                 protocol: 1,
                 boot_id: "layout-test".into(),
                 mode: "scripted".into(),
+                workflow: client::Workflow {
+                    state,
+                    version: 11,
+                    remote_status_stale: state != WorkflowState::Running,
+                },
                 cases: vec![case.clone()],
                 selected: Some(selected),
             }),
             selected: Some(case.id.clone()),
             input,
-            status: "Connected · scripted layout test".into(),
+            status: if connected {
+                "Connected · scripted layout test"
+            } else {
+                "Disconnected · retrying"
+            }
+            .into(),
             notice: "Scripted layout test".into(),
             filter: "all".into(),
             pending_note: None,
@@ -96,6 +115,122 @@ fn paused_detail<'a>(
         }
     });
     (case, draft, view, cx)
+}
+
+#[gpui::test]
+fn global_workflow_control_is_distinct_and_reachable(cx: &mut TestAppContext) {
+    let directory = PrivateDirectory::new();
+    let (_, _, view, cx) = paused_detail(cx, &directory);
+    for (width, height) in [(1200.0, 820.0), (700.0, 480.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let workflow = cx
+            .debug_bounds("workflow-control")
+            .expect("global Stop control");
+        let state = cx
+            .debug_bounds("workflow-state")
+            .expect("authoritative workflow state");
+        let remote = cx
+            .debug_bounds("remote-status")
+            .expect("remote freshness label");
+        let detail = cx.debug_bounds("detail").unwrap();
+        assert!(workflow.top() >= px(0.0) && workflow.right() <= px(width));
+        assert!(workflow.bottom() <= detail.top());
+        assert!(state.bottom() <= detail.top() && remote.bottom() <= detail.top());
+        assert!(
+            cx.debug_bounds("continue").is_some(),
+            "individual Continue stays distinct"
+        );
+    }
+    let control = cx.debug_bounds("workflow-control").unwrap();
+    cx.simulate_click(control.center(), Modifiers::none());
+    cx.read(|cx| {
+        let operator = view.read(cx);
+        assert!(
+            operator.notice.starts_with("Command unavailable"),
+            "global button must dispatch its handler"
+        );
+        assert_eq!(
+            operator.view.as_ref().unwrap().workflow.state,
+            WorkflowState::Running,
+            "a click cannot fabricate a stopped projection"
+        );
+    });
+}
+
+#[gpui::test]
+fn workflow_drainage_disconnect_and_receipts_never_fabricate_stopped(cx: &mut TestAppContext) {
+    let directory = PrivateDirectory::new();
+    for state in [
+        WorkflowState::Stopped,
+        WorkflowState::Stopping,
+        WorkflowState::Running,
+    ] {
+        // GPUI 0.2.2 retains old debug selectors across frames; use fresh windows for absence checks.
+        let (_, _, _, cx) = detail_with_workflow(cx, &directory, state, true);
+        cx.simulate_resize(size(px(700.0), px(480.0)));
+        draw(cx);
+        let detail = cx.debug_bounds("detail").unwrap();
+        for selector in ["workflow-state", "remote-status"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.left() >= px(0.0) && bounds.right() <= px(700.0));
+            assert!(bounds.bottom() <= detail.top());
+        }
+        assert_eq!(
+            cx.debug_bounds("workflow-control").is_some(),
+            state != WorkflowState::Stopping
+        );
+        assert_eq!(
+            cx.debug_bounds("continue").is_some(),
+            state == WorkflowState::Running
+        );
+        assert_eq!(
+            cx.debug_bounds("check-now").is_some(),
+            state == WorkflowState::Running
+        );
+        assert!(
+            cx.debug_bounds("save-note").is_some(),
+            "local notes stay available while off"
+        );
+    }
+    let (_, _, view, cx) = detail_with_workflow(cx, &directory, WorkflowState::Stopping, false);
+    draw(cx);
+    assert!(cx.debug_bounds("workflow-control").is_none());
+    assert!(cx.debug_bounds("continue").is_none());
+    assert!(cx.debug_bounds("check-now").is_none());
+    assert!(cx.debug_bounds("remote-status").is_some());
+    view.update(cx, |operator, cx| {
+        {
+            let mut update = operator.client.update.lock().unwrap();
+            update.status = "Connected · scripted".into();
+            update.acknowledgments.push(("stop".into(), Ok(())));
+        }
+        operator.pump(cx);
+        assert_eq!(
+            operator.view.as_ref().unwrap().workflow.state,
+            WorkflowState::Stopping
+        );
+        operator.status = "Disconnected · retrying".into();
+        cx.notify();
+    });
+    view.update(cx, |operator, cx| {
+        operator
+            .client
+            .update
+            .lock()
+            .unwrap()
+            .acknowledgments
+            .push((
+                "start".into(),
+                Err("Sign-in required. Complete supported login before Start."),
+            ));
+        operator.pump(cx);
+        assert!(operator.notice.starts_with("Sign-in required"));
+        assert_eq!(
+            operator.view.as_ref().unwrap().workflow.state,
+            WorkflowState::Stopping
+        );
+    });
 }
 
 #[gpui::test]

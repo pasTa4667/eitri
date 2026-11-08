@@ -5,7 +5,7 @@ mod theme;
 #[cfg(test)]
 mod layout_tests;
 
-use client::{Artifact, ArtifactState, ArtifactView, Client, Selected, Snapshot};
+use client::{Artifact, ArtifactState, ArtifactView, Client, Selected, Snapshot, WorkflowState};
 use gpui::{prelude::*, *};
 use input::NoteInput;
 use serde_json::{Value, json};
@@ -85,13 +85,11 @@ impl Operator {
         if !status.is_empty() {
             self.status = status;
         }
-        for (id, accepted) in acknowledgments {
-            self.notice = if accepted {
-                "Command accepted durably"
-            } else {
-                "Command not confirmed. Draft retained; refresh state before retrying."
-            }
-            .into();
+        for (id, result) in acknowledgments {
+            let accepted = result.is_ok();
+            self.notice = result.map_or_else(str::to_owned, |()| {
+                "Command accepted durably · state follows controller snapshots".into()
+            });
             if let Some((pending, case_id, text)) = &self.pending_note
                 && *pending == id
             {
@@ -221,7 +219,10 @@ impl Operator {
     fn send(&mut self, intent: Value, version: Option<u64>, cx: &mut Context<Self>) {
         match self.client.command(intent, version) {
             Ok(_) => self.notice = "Sending command…".into(),
-            Err(_) => self.notice = "Command queue busy; nothing was sent".into(),
+            Err(_) => {
+                self.notice =
+                    "Command unavailable or queue busy; refresh state. Nothing was sent.".into()
+            }
         }
         cx.notify();
     }
@@ -254,6 +255,65 @@ impl Operator {
 impl Render for Operator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.view.clone();
+        let connected = self.status.starts_with("Connected");
+        let workflow_running = connected
+            && snapshot
+                .as_ref()
+                .is_some_and(|s| s.workflow.state == WorkflowState::Running);
+        let mut workflow_controls = div()
+            .debug_selector(|| "workflow-controls".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2();
+        let workflow_label = match &snapshot {
+            Some(s) if connected => format!("Workflow {}", s.workflow.state.label()),
+            Some(s) => format!(
+                "Workflow unknown · last observed {}",
+                s.workflow.state.label()
+            ),
+            None => "Workflow unknown · connect to controller".into(),
+        };
+        workflow_controls = workflow_controls
+            .child(
+                div()
+                    .debug_selector(|| "workflow-state".into())
+                    .child(workflow_label),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "remote-status".into())
+                    .text_color(rgb(THEME.muted))
+                    .child(
+                        if !connected
+                            || snapshot
+                                .as_ref()
+                                .is_none_or(|s| s.workflow.remote_status_stale)
+                        {
+                            "Remote status stale"
+                        } else {
+                            "Remote status current"
+                        },
+                    ),
+            );
+        if let Some(s) = &snapshot
+            && connected
+        {
+            let action = match s.workflow.state {
+                WorkflowState::Stopped => Some(("Start workflow", "start-workflow")),
+                WorkflowState::Running => Some(("Stop workflow", "stop-workflow")),
+                WorkflowState::Stopping => None,
+            };
+            if let Some((label, intent)) = action {
+                workflow_controls = workflow_controls.child(self.button(
+                    "workflow-control",
+                    label,
+                    json!({"type": intent}),
+                    Some(s.workflow.version),
+                    cx,
+                ));
+            }
+        }
         let cases = snapshot
             .as_ref()
             .map(|v| v.cases.clone())
@@ -362,7 +422,7 @@ impl Render for Operator {
                         cx,
                     ));
                 }
-                if c.status == "paused" {
+                if c.status == "paused" && workflow_running {
                     controls = controls.child(self.button(
                         "continue",
                         "Continue",
@@ -373,7 +433,7 @@ impl Render for Operator {
                 }
                 let note = self.input.read(cx).text();
                 if !note.trim().is_empty() {
-                    if c.status == "needs-attention" {
+                    if c.status == "needs-attention" && workflow_running {
                         controls = controls.child(self.button(
                             "retry",
                             "Retry · new allowance",
@@ -391,7 +451,7 @@ impl Render for Operator {
                             cx,
                         ));
                     }
-                    if c.status == "terminal" {
+                    if c.status == "terminal" && workflow_running {
                         controls = controls.child(self.button(
                             "requeue",
                             "Requeue · new linked session",
@@ -602,7 +662,7 @@ impl Render for Operator {
             }
         } else {
             detail = detail.justify_center().child(anvil_mark()).child(div().text_size(px(THEME.heading_size)).font_weight(FontWeight::SEMIBOLD).child("Choose an investigation"))
-            .child("Check now creates synthetic cases for the native operator exercise. It does not contact Sentry or run a live model.");
+            .child("Start workflow, then Check now to create synthetic cases for the native operator exercise. This does not contact Sentry or run a live model.");
         }
         let mut sidebar = div()
             .w(px(THEME.sidebar_width))
@@ -732,7 +792,7 @@ impl Render for Operator {
                 if snapshot.is_none() {
                     "Investigations unavailable. Waiting for the controller connection."
                 } else {
-                    "No investigations yet. Use Check now to create synthetic cases."
+                    "No investigations yet. Start workflow, then Check now for synthetic cases."
                 }
             } else {
                 "No investigations in this filter. Choose another filter to see retained sessions."
@@ -780,13 +840,16 @@ impl Render for Operator {
                             .text_size(px(THEME.metadata_size))
                             .child(self.status.clone()),
                     )
-                    .child(self.button(
-                        "check-now",
-                        "Check now · scripted",
-                        json!({"type":"check-now"}),
-                        None,
-                        cx,
-                    )),
+                    .child(workflow_controls)
+                    .when(workflow_running, |header| {
+                        header.child(self.button(
+                            "check-now",
+                            "Check now · scripted",
+                            json!({"type":"check-now"}),
+                            None,
+                            cx,
+                        ))
+                    }),
             )
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(detail))
             .child(

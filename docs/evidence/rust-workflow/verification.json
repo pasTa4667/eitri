@@ -1,0 +1,61 @@
+{
+  "scope": "Offline native UI exercise, no model/tools/hosted services",
+  "productionBuild": true,
+  "interaction": "Temporary native fixture invokes the production control handler; no OS mouse automation or permission changes",
+  "observations": [
+    {
+      "state": "production-stopped",
+      "nativeWindowOnscreen": true,
+      "bounds": {
+        "Height": 853,
+        "Width": 1200,
+        "X": 264,
+        "Y": 149
+      },
+      "screenCaptureAuthorized": false,
+      "visualVerification": false
+    },
+    {
+      "state": "running",
+      "nativeWindowOnscreen": true,
+      "bounds": {
+        "Height": 853,
+        "Width": 1200,
+        "X": 264,
+        "Y": 149
+      },
+      "screenCaptureAuthorized": false,
+      "visualVerification": false
+    },
+    {
+      "state": "stopping",
+      "nativeWindowOnscreen": true,
+      "bounds": {
+        "Height": 853,
+        "Width": 1200,
+        "X": 264,
+        "Y": 149
+      },
+      "screenCaptureAuthorized": false,
+      "visualVerification": false
+    },
+    {
+      "state": "stopped",
+      "nativeWindowOnscreen": true,
+      "bounds": {
+        "Height": 853,
+        "Width": 1200,
+        "X": 264,
+        "Y": 149
+      },
+      "screenCaptureAuthorized": false,
+      "visualVerification": false
+    },
+    {
+      "restart": "new controller boot remains Stopped; no automatic Start",
+      "passed": true
+    }
+  ],
+  "nativeStateExercisePassed": true,
+  "visualVerification": false
+}

@@ -1,6 +1,6 @@
 # Controller-wide workflow gate (R1)
 
-R1 is implemented for the existing scripted controller. This is not live-mode activation, production adapter selection, generated-execution approval, publication authority or M4/pilot acceptance. Rust global controls are R2, not part of this increment.
+R1 is implemented for the existing scripted controller. This is not live-mode activation, production adapter selection, generated-execution approval, publication authority or M4/pilot acceptance. Rust global controls are implemented separately in [R2](rust-workflow-controls.md), not part of this R1 increment.
 
 ## Interface and authority
 

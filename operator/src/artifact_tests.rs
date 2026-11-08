@@ -127,6 +127,11 @@ fn projection(a: &Artifact) -> Snapshot {
         protocol: 1,
         boot_id: "boot".into(),
         mode: "scripted".into(),
+        workflow: Workflow {
+            state: WorkflowState::Running,
+            version: 1,
+            remote_status_stale: false,
+        },
         cases: vec![],
         selected: Some(selected(a)),
     }
@@ -163,6 +168,7 @@ fn artifact_acceptance_rejects_stale_boot_generation_case_expiry_and_disconnect(
             0 => {
                 let mut v = projection(&a);
                 v.boot_id = "restarted".into();
+                v.workflow.version += 1; // Every R1 boot advances the persisted workflow version.
                 u.apply_snapshot(v, 7, &selection);
             }
             1 => u.apply_snapshot(projection(&a), 8, &selection),
@@ -431,7 +437,7 @@ pub(super) fn real_artifacts(client: &Client, selected: &Selected, delayed_first
             let u = client.update.lock().unwrap();
             if u.acknowledgments
                 .iter()
-                .any(|(id, ok)| *id == request && *ok)
+                .any(|(id, result)| *id == request && result.is_ok())
             {
                 assert!(matches!(
                     u.artifact_view.as_ref().unwrap().state,
@@ -507,6 +513,7 @@ fn sse_frame(sequence: u64, late: bool) -> Value {
     json!({
         "protocol": 1, "bootId": "boot", "sequence": sequence,
         "snapshot": { "protocol": 1, "bootId": "boot", "mode": "scripted",
+            "workflow": { "state": "running", "version": 1, "remoteStatusStale": false },
             "cases": if late { vec![json!({"id":"late", "phase":"", "status":"", "version":0,
                 "remainingMs":0, "reason":"", "warning":null, "native":"", "issue":{}})] } else { vec![] },
             "selected": null }
