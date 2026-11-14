@@ -84,7 +84,8 @@ An initial TypeScript check catches a string passed to the byte-only checksum he
 ## Follow-up — durable generated-stage intent journal
 
 - [x] Implement, review, verify and commit the durable bookkeeping prerequisite only.
-- [ ] Connect an owned Docker adapter, bounded handoff identity and filesystem guards; exercise actual lifecycle failures before versioned admission. Full R4 remains pending.
+- [x] Add guarded private-file create/recovery for the generated-stage journal (follow-up below).
+- [ ] Connect an owned Docker adapter and bounded handoff identity; exercise actual lifecycle failures before versioned admission. Full R4 remains pending.
 
 `src/generated-stage-journal.ts` provides a host-only, single-action ledger for the fixed sequential **build → observer** stages. It does not execute anything, inspect Docker, consume artifacts or issue native receipts. Each snapshot is explicitly `generated-stage-bookkeeping-only`. Image/container acquisition and removal facts are supplied by a trusted future adapter, never candidate JSON; even a fully drained ledger is not acceptance evidence.
 
@@ -115,3 +116,26 @@ Final **`npm run verify:all` passes 2,590 Node / 36 Rust tests**, zero failures/
 - **Performance:** at most two stages, four resources and 19 events in one 32-KiB row bound replay and storage work; no network, subprocess or polling loop is introduced. Synchronous SQLite is consistent with the existing controller journals; no performance improvement is claimed.
 
 **Verdict:** durable stage-intent bookkeeping is complete. Commit only this bounded prerequisite and stop. Next: integrate owned Docker acquisition/inspection/removal and the handoff with this journal and private filesystem guards, then demonstrate actual Stop/crash/deadline/OOM/descendant behavior before versioned admission. Full R4, R5 onward and all live-operation gates remain pending.
+
+## Follow-up — guarded generated-stage journal files
+
+- [x] Implement and review the private-file prerequisite for generated-stage orchestration.
+- [ ] Integrate owned Docker operations/handoff and demonstrate actual lifecycle failures before versioned admission. Full R4 remains pending.
+
+`openGeneratedStageJournal(directory, binding, 'create' | 'recover')` in `src/generated-stage-files.ts` owns the SQLite connection and returns `{ journal, close }`. The caller supplies an existing, canonical, operator-owned 0700 directory **outside candidate-controlled storage**, and must exclude concurrent orchestration by other processes. Create requires an empty directory; recover requires existing database/owner files and the exact expected binding. It never initializes a missing journal, repairs unsafe state, resumes dispatch or issues evidence. A partial/failed creation remains for inspection, not automatic adoption or deletion.
+
+The exclusive 0600 owner marker binds the directory/database device and inode plus the binding digest. While open, the marker's identity and bytes are also pinned. Guards reject symlinks, hardlinks, wrong ownership/modes, replacements, unknown files, WAL/SHM and oversized files. Limits are 128 KiB/32 database pages, 2 KiB marker and 256 KiB rollback sidecar. Directory enumeration and file reads are bounded. Recovery validates the rollback-mode/4096-byte SQLite header before opening SQLite; ordinary corruption, extra schema and malformed/checksum-invalid histories fail closed. A guarded hot DELETE journal may be rolled back by SQLite before history validation. This is not a hostile-database sandbox or a MAC against a host-authorized writer.
+
+The existing ledger invokes the file guard before reads/transactions and again after the synchronous authority/clock callbacks, before writing an event. A changed guard cannot commit an admission event. Close is idempotent and fences retained journal references; a process-local owner set rejects duplicate opens. The borrowed-handle bookkeeping API remains available and unchanged in behavior when no guard is supplied. No controller/native/Docker route uses this module yet.
+
+New files and the containing directory are fsynced, and SQLite retains DELETE/FULL transactional persistence. Two real child-process SIGKILL tests retain committed uncertain acquisition, including recovery of a deliberately uncommitted, spilled hot rollback transaction. They establish process-crash recovery, not power-loss durability, cross-process exclusion, race-proof operation against hostile same-UID mutation, or Docker cleanup. Those host/concurrency responsibilities remain explicit; no stale lock is treated as permission to dispatch.
+
+### Five-axis author review (`/skill:review`)
+
+- **Correctness:** `test/generated-stage-files.test.ts:54`, `:72`, `:226` cover exact recovery, existing-only behavior and real SIGKILL/hot rollback. All recovered journals remain recovery-only with the original deadline and uncertain facts.
+- **Readability:** `src/generated-stage-files.ts:90` exposes one fixed-purpose factory and idempotent close; no generic storage framework or command executor is introduced.
+- **Architecture:** `src/generated-stage-journal.ts:268` checks the guard before SQL and before event writes, preserving the existing transition parser and raw-handle test seam. Owned execution and evidence authority stay separate.
+- **Security:** `src/generated-stage-files.ts:131`, `:150` check identity/sidecars and reject unsupported headers before opening SQLite; `test/generated-stage-files.test.ts:192` verifies post-authority guard failure rolls back the event. No dependency, permission or execution-admission relaxation. No unresolved Critical/Important finding within this increment; this is not an independent-agent/escape audit.
+- **Performance:** only three directory entries, bounded reads, a 32-page database and the existing 19-event history are processed synchronously. No polling, network or claimed speedup.
+
+Verification results are recorded in the [work log](work-log.md#r4--guarded-private-generated-stage-journal). Next: connect label-owned Docker acquisition/inspection/removal and bounded handoff, then exercise actual Stop/crash/deadline/OOM/descendant behavior. Generated admission, full R4 and R5 onward remain closed.

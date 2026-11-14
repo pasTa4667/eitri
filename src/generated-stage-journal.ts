@@ -17,6 +17,7 @@ export type GeneratedStageBinding = {
   admittedAt: number;
   deadline: number;
 };
+type JournalOptions = { now?: () => number; guard?: () => void };
 type Exit = { exitCode: number; oomKilled: boolean };
 type Resource =
   | { state: 'none' | 'intent'; id: null }
@@ -207,20 +208,15 @@ export class GeneratedStageJournal {
   private db: DatabaseSync;
   private expected: GeneratedStageBinding;
   private now: () => number;
-  private constructor(
-    db: DatabaseSync,
-    expected: GeneratedStageBinding,
-    options?: { now: () => number },
-  ) {
+  private guard: () => void;
+  private constructor(db: DatabaseSync, expected: GeneratedStageBinding, options?: JournalOptions) {
     this.db = db;
     this.expected = binding(expected);
     this.now = options?.now ?? Date.now;
+    this.guard = options?.guard ?? (() => {});
+    this.guard();
   }
-  static create(
-    db: DatabaseSync,
-    expected: GeneratedStageBinding,
-    options?: { now: () => number },
-  ) {
+  static create(db: DatabaseSync, expected: GeneratedStageBinding, options?: JournalOptions) {
     const journal = new GeneratedStageJournal(db, expected, options);
     db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
     try {
@@ -237,17 +233,14 @@ export class GeneratedStageJournal {
     }
     return journal;
   }
-  static reopen(
-    db: DatabaseSync,
-    expected: GeneratedStageBinding,
-    options?: { now: () => number },
-  ) {
+  static reopen(db: DatabaseSync, expected: GeneratedStageBinding, options?: JournalOptions) {
     const journal = new GeneratedStageJournal(db, expected, options);
     db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL');
     journal.append({ type: 'recover' });
     return journal;
   }
   private load(): History {
+    this.guard();
     const definition = this.db
       .prepare("SELECT sql FROM sqlite_schema WHERE name='generated_stage_journal'")
       .get();
@@ -272,6 +265,7 @@ export class GeneratedStageJournal {
     return history;
   }
   private append(value: Event, authority?: () => number) {
+    this.guard();
     const next = event(value);
     if ((next.type === 'begin' || next.type === 'intent') && typeof authority !== 'function')
       fail('stage-authority-required');
@@ -295,6 +289,7 @@ export class GeneratedStageJournal {
         if (!Number.isSafeInteger(now) || now < history.binding.admittedAt) fail('stage-clock');
         if (now >= history.binding.deadline) fail('stage-deadline');
       }
+      this.guard();
       this.db
         .prepare('UPDATE generated_stage_journal SET body=?, digest=? WHERE id=1')
         .run(JSON.stringify(history), digest(history));
