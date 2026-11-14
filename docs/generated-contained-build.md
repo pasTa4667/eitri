@@ -120,7 +120,8 @@ Final **`npm run verify:all` passes 2,590 Node / 36 Rust tests**, zero failures/
 ## Follow-up — guarded generated-stage journal files
 
 - [x] Implement and review the private-file prerequisite for generated-stage orchestration.
-- [ ] Integrate owned Docker operations/handoff and demonstrate actual lifecycle failures before versioned admission. Full R4 remains pending.
+- [x] Connect guarded recovery to label/ID-checked Docker acquisition reconciliation and removal (follow-up below).
+- [ ] Integrate launch/handoff and demonstrate actual lifecycle failures before versioned admission. Full R4 remains pending.
 
 `openGeneratedStageJournal(directory, binding, 'create' | 'recover')` in `src/generated-stage-files.ts` owns the SQLite connection and returns `{ journal, close }`. The caller supplies an existing, canonical, operator-owned 0700 directory **outside candidate-controlled storage**, and must exclude concurrent orchestration by other processes. Create requires an empty directory; recover requires existing database/owner files and the exact expected binding. It never initializes a missing journal, repairs unsafe state, resumes dispatch or issues evidence. A partial/failed creation remains for inspection, not automatic adoption or deletion.
 
@@ -139,3 +140,38 @@ New files and the containing directory are fsynced, and SQLite retains DELETE/FU
 - **Performance:** only three directory entries, bounded reads, a 32-page database and the existing 19-event history are processed synchronously. No polling, network or claimed speedup.
 
 Verification results are recorded in the [work log](work-log.md#r4--guarded-private-generated-stage-journal). Next: connect label-owned Docker acquisition/inspection/removal and bounded handoff, then exercise actual Stop/crash/deadline/OOM/descendant behavior. Generated admission, full R4 and R5 onward remain closed.
+
+## Follow-up — label-owned generated-stage Docker recovery
+
+- [x] Implement, review and verify existing-only resource reconciliation/removal against the guarded journal.
+- [ ] Connect fixed launch commands and bounded handoff, then exercise integrated Stop/crash/deadline/OOM/descendant recovery before versioned admission. Full R4 remains pending.
+
+`reconcileGeneratedStageDocker(journal)` in `src/generated-stage-docker.ts` handles the latest stage of an explicitly recovered journal. It never builds, creates or starts a container, resumes an action, consumes artifacts, verifies containment or issues evidence. The caller must use `openGeneratedStageJournal` in a private controller-owned directory and exclude all concurrent orchestration of that action, including other processes/handles. A per-handle busy fence prevents overlapping calls through this adapter, not cross-process races or a malicious host/daemon.
+
+The fixed OrbStack CLI transport uses argv rather than a shell and inherits only PATH/HOME, not credential environment variables or Docker endpoint overrides. All commands in one explicit reconciliation share a separate ten-second cleanup deadline and 192-KiB stdout/stderr ceilings. Timeout/overflow kills and reaps the CLI; it does not claim to cancel an already-issued daemon effect. No automatic retry or Docker prune is introduced. Optional client/clock seams are trusted offline-test inputs, never candidate configuration.
+
+Discovery unions full binding/stage-label matches, the deterministic name/tag, and the recorded immutable ID independently. Missing or changed labels cannot hide a known resource. Duplicate matches, different recorded IDs, wrong ownership/name/container image and shared/retagged images fail closed. Before deletion, inspection must match every ownership label and the full ID. Container removal precedes image removal; images are never force-deleted and deletion uses IDs, not mutable tags. A successful removal response is not enough: independently repeated listing must confirm absence before a removal event commits. Even an already drained latest stage is rechecked rather than treated as current Docker absence.
+
+An intended acquisition found in Docker is recorded before removal. A pending acquisition not found remains **unresolved**, not absent or successfully cleaned: an earlier daemon build/create might still complete. An unresolved container blocks image deletion. A previously recorded acquisition whose ID/name/labels are all absent may be marked removed, but absence never fabricates an exit. Lost responses or guard/deadline failures preserve uncertain facts for explicit later reconciliation. Directory/file guards are checked before and after every CLI operation as well as at journal mutations.
+
+Only a Docker-inspected terminal `exited` state can add an exit/OOM fact, and it must agree with any retained exit. Force-removing a running/created container does not imply a successful execution or manufacture a missing exit. Ledger drainage still requires a retained exit and both resource-removal facts; a nonzero/OOM exit remains a failed stage even after drainage. Results are explicitly `generated-stage-cleanup-only`, with `resources: removed | unresolved` for the latest stage and `cache: retained`. They are neither validation evidence nor physical disk/cache-reclamation proof. Earlier stages remain historical ledger facts, not a new whole-action live inventory.
+
+### Verification and five-axis author review (`/skill:review`)
+
+TDD first fails on the missing adapter module. Twelve default tests cover identity/ownership/refusal, current file guards, concurrent calls, pending versus known absence, synthetic OOM/nonzero exit handling, malformed/oversized/failed responses, lost-response reconciliation and one aggregate cleanup budget. A review regression first fails because a drained journal bypasses live inspection; the adapter now rechecks absence, and a reappeared resource is refused without deletion or new facts. Focused journal/file/adapter tests pass **50/50**.
+
+The opt-in actual-Docker check passes **6/6** in about 6.6 seconds, with no skips: image-intent discovery, uncertain and recorded container acquisitions, a running container and an absent pending container. It uses private file-backed close/reopen and the real CLI transport, fixed controller-authored Node programs only, network-none/non-root/read-only disposable containers and the existing pinned dependency image. It observes exit 7 honestly, removes owned resources, leaves a missing pending acquisition unresolved and does not invent an exit for forced running-container removal. Label-owned test teardown confirms no fixture containers/images remain, including the deliberately unresolved case; that teardown is not attributed to the unresolved journal. The dependency image ID remains unchanged. This is not a new process-kill, actual OOM, hostile-descendant or candidate-containment acceptance test.
+
+Run the opt-in check separately from resource-heavy suites:
+
+```sh
+EITRI_GENERATED_STAGE_DOCKER=1 node --test test/integration/generated-stage-docker.test.ts
+```
+
+- **Correctness:** `test/generated-stage-docker.test.ts:140`, `:229`, `:295` exercise reappeared resources, pending uncertainty and lost-response recovery. The review's Important drained-state shortcut finding is fixed and regression-tested; no unresolved Critical/Important finding within this slice.
+- **Readability:** `src/generated-stage-docker.ts:67` exposes one workflow-specific operation. Fixed discovery/inspection/removal helpers do not introduce a generic executor, retry framework or new dependency.
+- **Architecture:** `src/generated-stage-docker.ts:82` preserves the guarded journal as the write-ahead authority; recovery stays one-way and separate from launch, artifact transfer, controller/native admission and acceptance evidence.
+- **Security:** `src/generated-stage-docker.ts:124`, `:148` cross-check labels, exact names and IDs before destructive operations, then verify absence before recording removal. The optional test client is explicitly trusted; same-UID/concurrent-host/daemon compromise is not claimed contained. This is an author review, not an independent-agent or container-escape audit.
+- **Performance:** at most the latest stage's two resources are reconciled sequentially within ten seconds, with bounded command output and existing bounded journal replay. Known images require a bounded all-image ID listing; overflow fails rather than silently truncating the inventory. No speedup is claimed.
+
+Full verification/build results are recorded in the [work log](work-log.md#r4--label-owned-generated-stage-docker-recovery). **This recovery/removal slice is complete.** Fixed owned launch/handoff integration, actual integrated lifecycle faults and versioned generated admission remain next; stop without advancing to R5 or enabling live work.
