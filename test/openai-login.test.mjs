@@ -57,7 +57,7 @@ test('login test defaults to help without touching storage, browser, listener or
   assert.deepEqual(await readdir(result.home), []);
 });
 
-test('login test completes only the pinned SDK exchange and never saves returned tokens', async (t) => {
+test('login test completes only the installed SDK exchange and never saves returned tokens', async (t) => {
   const result = await command(t);
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), {

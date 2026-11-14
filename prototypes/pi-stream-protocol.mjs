@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { route } from './pi-stream-fixtures.ts';
 
-// Private reviewed 1.3.0/1.5.0 boundary, including optional cost provenance.
+// Private runtime-validated Pi boundary, including optional cost provenance.
 // Unknown fields/modalities are errors, never silently stripped or cast across versions.
 const maxLine = 65_536;
 const maxBytes = 1_048_576;

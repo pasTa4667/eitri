@@ -67,7 +67,7 @@ export function nativeEventFailureStage(type) {
   return eventTypes.includes(type) ? `event-validation-${type}` : 'event-validation';
 }
 
-// The pinned SDK raises this exact literal when its automatic token refresh fails during
+// The characterized SDK raises this exact literal when its automatic token refresh fails during
 // request setup; only that prefix is compared, and the provider text is never returned.
 const refreshFailure = 'OAuth refresh failed for openai-codex';
 

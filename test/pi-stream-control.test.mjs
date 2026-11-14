@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { probePiStream, observations } from '../prototypes/pi-stream.mjs';
+import { probePiStream, observations, inspectInstalledPi } from '../prototypes/pi-stream.mjs';
 
 async function fixture(t, body = '') {
   const root = await mkdtemp(join(tmpdir(), 'eitri-pi-control-'));
@@ -95,7 +95,7 @@ test('explicit caller admission precedes each model request and fixture tool-res
       },
     },
   });
-  assert.deepEqual(result, observations);
+  assert.deepEqual(result, { ...observations, ...(await inspectInstalledPi()) });
   assert.deepEqual(admissions, ['model', 'tool', 'model']);
 });
 
@@ -160,7 +160,7 @@ test('a pause after final admission lets that admitted model settle without admi
     },
   });
   assert.equal(paused, true);
-  assert.deepEqual(result, observations);
+  assert.deepEqual(result, { ...observations, ...(await inspectInstalledPi()) });
   assert.deepEqual(admissions, ['model', 'tool', 'model']);
 });
 

@@ -2,15 +2,15 @@
 
 ## Current decision
 
-The operator approved retaining published Pi Durable 1.3.0 and continuing against its actual API. The differences below remain documented; no dependency or safety contract was substituted. The approved hashes are fixed in `docs/evidence/sdk-approved.json`.
+Pi versions and historical source hashes are no longer pinned; the [current policy](pi-version-policy.md) requires passing compatibility tests after updates. The original review below used published Pi Durable 1.3.0. Its differences and `docs/evidence/sdk-approved.json` remain historical evidence, not a current allowlist.
 
 M0 now has a controller implementation with 23 passing native-SQLite, dispatch, recovery, lifecycle, and HTTP tests. Evidence is `docs/evidence/m0-tests.txt`. The compatibility prototype below remains throwaway and is not itself M0 acceptance.
 
-## Reproduce the source comparison
+## Inspect the current installation
 
 Run `npm ci --ignore-scripts`, then `npm run check:sdk`.
 
-The check compares selected published source maps against commit `8efd314fa3d3232ce197d8d7a6a5660530b9d83e`. It records source hashes and public signature differences in `docs/evidence/sdk-compatibility.json`. The reviewed hashes return `approved-differences` with exit code 0. Unexpected source or API differences still return `review-required` with exit code 1. Approval is not extended automatically to another package or upstream change.
+The command now records installed versions and selected module hashes offline in `docs/evidence/sdk-compatibility.json`, with verdict `inventory-only`. It does not execute SDK modules, fetch upstream source or reject changed versions/hashes. Missing required modules still fail. Run `npm run verify:all` to test compatibility. The following table records the original comparison against commit `8efd314fa3d3232ce197d8d7a6a5660530b9d83e`, not a version requirement.
 
 | Contract | Inspected commit | Published 1.3.0 |
 |---|---|---|

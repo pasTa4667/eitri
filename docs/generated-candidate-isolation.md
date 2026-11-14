@@ -1,5 +1,9 @@
 # R4 — generated-candidate isolation design and first slice
 
+## Current Pi compatibility policy
+
+The [test-based Pi policy](pi-version-policy.md) supersedes the historical Pi 1.5.0/1.5.2 source-guard blocker recorded below. Newer Pi versions are allowed when tests pass; worker/dependency-image identities and the R4c2 build-provenance blocker remain unchanged. Historical failed runs below are not rewritten as passing results.
+
 ## Authorization and status
 
 The operator authorizes an isolation design **and the implementation slice immediately following it**, not a stop after documentation. Split R4 under the build plan's small-increment rule:

@@ -272,7 +272,7 @@ test('OAuth-only boundary ignores ambient keys and cannot resolve absent, other-
   assert.deepEqual(Object.keys(access), ['resolve']);
 });
 
-test('real pinned SDK refresh rotates once across concurrent requests and persists despite caller cancellation', async (t) => {
+test('real installed SDK refresh rotates once across concurrent requests and persists despite caller cancellation', async (t) => {
   const f = await fixture(t);
   const store = await f.open();
   await store.modify('openai', async () => credential('', 0));

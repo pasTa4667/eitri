@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-async function doctor(t, failedProbe = '') {
+async function doctor(t, failedProbe = '', packageVersion = '1.3.0') {
   const directory = await mkdtemp(join(tmpdir(), 'eitri-doctor-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, 'eitri');
@@ -18,7 +18,10 @@ async function doctor(t, failedProbe = '') {
   for (const name of ['pi-durable', 'pi-ai', 'chord']) {
     const path = join(root, 'node_modules/@earendil-works', name);
     await mkdir(path, { recursive: true });
-    await writeFile(join(path, 'package.json'), JSON.stringify({ version: '1.3.0' }));
+    await writeFile(
+      join(path, 'package.json'),
+      JSON.stringify({ name: `@earendil-works/${name}`, version: packageVersion }),
+    );
   }
   const preload = join(directory, 'preload.mjs');
   await writeFile(
@@ -97,6 +100,15 @@ test('hosted prerequisites need no installer Bash and do not claim live Sentry v
   );
   assert.ok(report.manualGates.some((gate) => gate.includes('hosted Sentry')));
   assert.ok(report.manualGates.some((gate) => gate.includes('live-remediation')));
+});
+
+test('newer Pi packages are observed without claiming tested compatibility', async (t) => {
+  const { result, report } = await doctor(t, '', '9.2.3');
+  assert.equal(result.status, 0);
+  for (const name of ['pi-durable', 'pi-ai', 'chord']) {
+    assert.equal(report.checks.find((check) => check.name === name).status, 'observed');
+    assert.equal(report.checks.find((check) => check.name === name).output, '9.2.3');
+  }
 });
 
 test('hosted selection preserves failure for an incompatible local tool', async (t) => {

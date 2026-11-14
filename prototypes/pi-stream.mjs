@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFile, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, toolResponse, toolResult, finalResponse } from './pi-stream-fixtures.ts';
 import { JsonLines, StreamReceiver, encodeLine, makeRequest } from './pi-stream-protocol.mjs';
-
-export const sdkRoot = '/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent';
+import { inspectInstalledPi } from './pi-installation.mjs';
+export { sdkRoot, inspectInstalledPi } from './pi-installation.mjs';
 export const observations = Object.freeze({
   status: 'offline-seam-pass',
-  sdkVersion: '1.5.0',
-  nativeTypesVersion: '1.3.0',
   requests: 2,
   refreshes: 1,
   toolExecutions: 0,
@@ -20,21 +17,6 @@ export const observations = Object.freeze({
   ambientKeysAbsent: true,
   networkAttempts: 0,
 });
-
-export async function verifyInstalledSources() {
-  const manifest = JSON.parse(
-    await readFile(new URL('./pi-stream-source.json', import.meta.url), 'utf8'),
-  );
-  for (const [path, expected] of Object.entries(manifest)) {
-    const url = path.startsWith('/') ? path : new URL(`../${path}`, import.meta.url);
-    assert.equal(
-      createHash('sha256')
-        .update(await readFile(url))
-        .digest('hex'),
-      expected,
-    );
-  }
-}
 
 // Trusted test seam only: childPath is never accepted from CLI/model/case data.
 // This exercises a private correlated pipe using fixed synthetic requests only.
@@ -72,7 +54,7 @@ export async function probePiStream({ childPath, timeoutMs = 10_000, signal, con
       if (control !== undefined) assert.equal(control.admit(kind), undefined);
       remaining();
     };
-    await verifyInstalledSources();
+    const versions = await inspectInstalledPi();
     remaining();
     const requests = [
       makeRequest(0, context),
@@ -160,7 +142,7 @@ export async function probePiStream({ childPath, timeoutMs = 10_000, signal, con
       assert.equal(exitSignal, null);
       decoder.finish();
       assert.equal(index, requests.length);
-      return { ...observations };
+      return { ...observations, ...versions };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);

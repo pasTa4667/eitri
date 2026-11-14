@@ -3,7 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
-import { sdkRoot, verifyInstalledSources } from './pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from './pi-stream.mjs';
 import { JsonLines, StreamReceiver, validateRequest, encodeLine } from './pi-stream-protocol.mjs';
 import { route } from './pi-stream-fixtures.ts';
 import { codexProfileFixture } from './pi-native-codex-profile.mjs';
@@ -45,7 +45,7 @@ try {
     assert.ok(process.connected);
     process.on('disconnect', () => process.exit(1));
   }
-  await verifyInstalledSources();
+  await inspectInstalledPi();
   const decoder = new JsonLines(),
     requests = [];
   for await (const chunk of process.stdin) requests.push(...decoder.push(chunk));

@@ -5,16 +5,18 @@ import { mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { probePiStream, observations, verifyInstalledSources } from '../prototypes/pi-stream.mjs';
+import { probePiStream, observations } from '../prototypes/pi-stream.mjs';
+import { inspectInstalledPi } from '../prototypes/pi-installation.mjs';
 import { validateAssistant } from '../prototypes/pi-stream-protocol.mjs';
 import { finalResponse } from '../prototypes/pi-stream-fixtures.ts';
 
-test('reviewed installed Pi 1.5.0 passes the selected-source guard', async () => {
-  assert.equal(observations.sdkVersion, '1.5.0');
-  await verifyInstalledSources();
+test('installed Pi versions are observations, not a compatibility allowlist', async () => {
+  const versions = await inspectInstalledPi();
+  assert.ok(versions.sdkVersion.length > 0);
+  assert.ok(versions.nativeTypesVersion.length > 0);
 });
 
-test('Pi 1.5.0 cost provenance is preserved as a strict optional boolean', () => {
+test('Pi cost provenance is preserved as a strict optional boolean', () => {
   for (const value of [false, true]) {
     const message = structuredClone(finalResponse);
     message.usage.cost.totalFromProvider = value;
@@ -55,7 +57,7 @@ test('Pi stream refuses unknown or combined activation without SDK execution', a
 
 test('actual installed SDK handles two explicitly requested synthetic streams, not an agent loop', async () => {
   const result = await probePiStream();
-  assert.deepEqual(result, observations);
+  assert.deepEqual(result, { ...observations, ...(await inspectInstalledPi()) });
   assert.equal(result.status, 'offline-seam-pass');
   assert.equal(result.requests, 2);
   assert.equal(result.refreshes, 1);
@@ -77,7 +79,10 @@ test('actual offline CLI strips ambient key/config/Node injection and never uses
       },
       timeout: 15_000,
     });
-    assert.deepEqual(JSON.parse(result.stdout), observations);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      ...observations,
+      ...(await inspectInstalledPi()),
+    });
     assert.equal(result.stderr, '');
     assert.equal(await readFile(sentinel, 'utf8'), 'unchanged');
   } finally {

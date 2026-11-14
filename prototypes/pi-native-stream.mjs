@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyInstalledSources } from './pi-stream.mjs';
+import { inspectInstalledPi } from './pi-stream.mjs';
 import { createNativeResource } from './pi-native-resources.mjs';
 import { withDedicatedProfile } from './pi-profile.mjs';
 import { ControlError } from '../src/domain.ts';
@@ -76,7 +76,7 @@ async function streamFixture(
     const request = validateRequest(value);
     const receiver = new StreamReceiver(request);
     const decoder = new JsonLines();
-    await verifyInstalledSources();
+    await inspectInstalledPi();
     check();
     if (resourceDirectory) resource = await createNativeResource(resourceDirectory, request);
     home =

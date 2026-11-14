@@ -69,7 +69,7 @@ async function main() {
             prompt: ({ signal }) => untilAborted(signal ?? controller.signal),
             notify(event) {
               if (event.type !== 'auth_url') return;
-              // notify must not throw: the pinned SDK installs its cleanup after this callback.
+              // notify must not throw: the SDK installs its cleanup after this callback.
               try {
                 const url = new URL(event.url);
                 if (

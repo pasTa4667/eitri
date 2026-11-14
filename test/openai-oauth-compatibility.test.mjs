@@ -20,7 +20,7 @@ function probe(nodeOptions = []) {
   return { result, report: JSON.parse(result.stdout) };
 }
 
-test('offline OAuth probe blocks M4 on the pinned SDK registration and identity gaps', () => {
+test('offline OAuth probe blocks M4 on the installed SDK registration and identity gaps', () => {
   const { result, report } = probe();
   assert.equal(result.status, 1);
   assert.equal(report.verdict, 'blocked');

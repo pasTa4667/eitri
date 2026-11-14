@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { withProfileProbe } from '../prototypes/pi-profile-login.mjs';
 import { runControlledTurn, toolTurnResult } from '../prototypes/pi-controlled-turn.mjs';
 import { JsonLines } from '../prototypes/pi-stream-protocol.mjs';
-import { sdkRoot, verifyInstalledSources } from '../prototypes/pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from '../prototypes/pi-stream.mjs';
 import {
   runNativeLiveProbe,
   nativeLiveResult,
@@ -107,7 +107,7 @@ async function probe() {
   // Hard interruption may lose the login. No success or automatic retry follows.
   const timer = setTimeout(() => process.exit(1), repair ? 240_000 : 120_000);
   try {
-    await verifyInstalledSources();
+    await inspectInstalledPi();
     const result = native
       ? await (
           testingGate

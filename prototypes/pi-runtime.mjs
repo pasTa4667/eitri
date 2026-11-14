@@ -289,7 +289,11 @@ async function main() {
     const metadata = JSON.parse(
       await readFile(new URL('../../package.json', `file://${cli}`), 'utf8'),
     );
-    if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== '1.4.0')
+    if (
+      metadata.name !== '@earendil-works/pi-coding-agent' ||
+      typeof metadata.version !== 'string' ||
+      metadata.version.trim().length === 0
+    )
       throw new Error();
     console.log(
       JSON.stringify({

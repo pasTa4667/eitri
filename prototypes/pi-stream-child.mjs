@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
-import { sdkRoot, verifyInstalledSources } from './pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from './pi-stream.mjs';
 import {
   JsonLines,
   StreamReceiver,
@@ -33,7 +33,7 @@ try {
       'PI_TELEMETRY',
     ],
   );
-  await verifyInstalledSources();
+  await inspectInstalledPi();
   let networkAttempts = 0;
   globalThis.fetch = () => {
     networkAttempts++;

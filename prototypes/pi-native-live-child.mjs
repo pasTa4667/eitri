@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { sdkRoot, verifyInstalledSources } from './pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from './pi-stream.mjs';
 import { withProfileProbe } from './pi-profile-login.mjs';
 import { JsonLines, StreamReceiver, validateRequest, encodeLine } from './pi-stream-protocol.mjs';
 import { route } from './pi-stream-fixtures.ts';
@@ -58,7 +58,7 @@ try {
       'PI_TELEMETRY',
     ],
   );
-  await verifyInstalledSources();
+  await inspectInstalledPi();
   stage = 'request-validation';
   const decoder = new JsonLines(),
     requests = [];

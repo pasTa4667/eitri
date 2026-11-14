@@ -21,7 +21,8 @@ const token = (suffix = '') => ({
 
 async function probe() {
   const metadata = JSON.parse(await readFile(new URL('package.json', packageRoot), 'utf8'));
-  assert.equal(metadata.version, '1.3.0');
+  assert.equal(metadata.name, '@earendil-works/pi-ai');
+  assert.ok(typeof metadata.version === 'string' && metadata.version.trim().length > 0);
   const hash = async (path) =>
     createHash('sha256')
       .update(await readFile(new URL(path, packageRoot)))

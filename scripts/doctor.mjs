@@ -73,7 +73,12 @@ for (const name of ['pi-durable', 'pi-ai', 'chord']) {
   );
   checks.push({
     name,
-    status: metadata.version === '1.3.0' ? 'observed' : 'needs-attention',
+    status:
+      metadata.name === `@earendil-works/${name}` &&
+      typeof metadata.version === 'string' &&
+      metadata.version.trim().length > 0
+        ? 'observed'
+        : 'needs-attention',
     output: metadata.version,
   });
 }

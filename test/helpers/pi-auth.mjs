@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sdkRoot, verifyInstalledSources } from '../../prototypes/pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from '../../prototypes/pi-stream.mjs';
 import { validateAssistant } from '../../prototypes/pi-stream-protocol.mjs';
 
 // Fixed test scenarios, not a credential/stream interface. No real fetch is retained.
@@ -27,7 +27,7 @@ try {
       'PI_TELEMETRY',
     ],
   );
-  await verifyInstalledSources();
+  await inspectInstalledPi();
   const provider = 'openai-codex';
   const privateText = 'synthetic-private-provider-body';
   const expired = {
@@ -231,12 +231,12 @@ try {
     assert.equal(requests, 0);
     if (scenario === 'cancel-lock-wait') {
       secondControl.abort();
-      failure(await second);
+      failure(await second, 'aborted');
       assert.equal(callbacks, 1, 'cancelled waiter cannot enter refresh');
     }
     if (scenario === 'cancel-active-refresh') {
       firstControl.abort();
-      failure(await first);
+      failure(await first, 'aborted');
       assert.equal(settled, 0, 'cancelled caller is not refresh disposal');
       assert.equal(refreshSignal.aborted, false, 'rotation must survive caller cancellation');
       assert.equal(requests, 0, 'cancelled caller cannot dispatch inference');
@@ -260,7 +260,7 @@ try {
   } else if (scenario === 'cancel-before-auth') {
     const control = new AbortController();
     control.abort();
-    failure(await start(control.signal));
+    failure(await start(control.signal), 'aborted');
     assert.equal(reads, 0);
     assert.equal(modifications, 0);
     assert.equal(refreshes, 0);

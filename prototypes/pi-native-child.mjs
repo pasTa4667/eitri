@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readdir } from 'node:fs/promises';
-import { sdkRoot, verifyInstalledSources } from './pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from './pi-stream.mjs';
 import { JsonLines, StreamReceiver, validateRequest, encodeLine } from './pi-stream-protocol.mjs';
 import { route, toolResponse, finalResponse } from './pi-stream-fixtures.ts';
 
@@ -32,7 +32,7 @@ try {
       'PI_TELEMETRY',
     ],
   );
-  await verifyInstalledSources();
+  await inspectInstalledPi();
   globalThis.fetch = () => {
     throw new Error('offline-network-forbidden');
   };

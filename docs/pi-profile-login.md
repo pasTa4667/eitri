@@ -36,7 +36,7 @@ Version-1 native leases cannot establish helper exit from their controller PID a
 
 ## Supported Pi surface
 
-The already-reviewed installed **1.4.0** package/source identities are checked before profile access. Project packages stay pinned at **1.3.0**. Only public `ModelRuntime.create({authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false})`, metadata-only `listCredentials()` and `login('openai-codex', 'oauth', interaction)` are used. Pi's unmodified built-in browser login and file store own OAuth. There is no internal AuthStorage import, custom credential store, `getAuth`, refresh call, RPC prompt, CLI agent session or new dependency.
+The installed Pi package identities and nonempty version metadata are checked before profile access, without an exact version/source allowlist. Newer releases are supported subject to the [test-based compatibility policy](pi-version-policy.md). Only public `ModelRuntime.create({authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false})`, metadata-only `listCredentials()` and `login('openai-codex', 'oauth', interaction)` are used. Pi's unmodified built-in browser login and file store own OAuth. There is no internal AuthStorage import, custom credential store, `getAuth`, refresh call, RPC prompt, CLI agent session or new dependency.
 
 Installed references: `docs/sdk.md`, `docs/providers.md`, `docs/environment-variables.md`, `examples/sdk/09-api-keys-and-oauth.ts` and `dist/core/model-runtime.d.ts` under `/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/`. These establish supported configuration/login surfaces, not guaranteed crash-safe rotation. The [accepted re-login trade-off](pi-auth-ownership.md#disposition) still applies.
 

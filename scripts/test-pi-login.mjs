@@ -6,7 +6,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withProfileLogin } from '../prototypes/pi-profile-login.mjs';
-import { sdkRoot, verifyInstalledSources } from '../prototypes/pi-stream.mjs';
+import { sdkRoot, inspectInstalledPi } from '../prototypes/pi-stream.mjs';
 
 const usage = `Usage: npm run test:pi-login -- --run [--recover]
 Operator-present dedicated Pi profile sign-in only; Pi saves OAuth credentials, never inference.
@@ -35,7 +35,7 @@ async function login() {
     process.exit(1);
   }, 300_000);
   try {
-    await verifyInstalledSources();
+    await inspectInstalledPi();
     await withProfileLogin(
       process.env.EITRI_PI_LOGIN_HOME,
       args.includes('--recover'),
