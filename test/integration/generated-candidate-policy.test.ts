@@ -5,6 +5,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { captureFixtureApplicationInput } from '../../src/fixture-profile-name.ts';
+import { checksum } from '../../src/artifacts.ts';
 import { inspectGeneratedCandidateInput } from '../../src/generated-candidate-policy.ts';
 import { applicationVariant } from '../../scripts/profile-reconciliation/application.mjs';
 import {
@@ -46,7 +47,9 @@ test('actual pinned application and real managed Git candidates pass byte prefli
   const baselineInspection = inspectGeneratedCandidateInput(
     await store.readFrozen(baseline, signal),
   );
+  assert.equal(baselineInspection.policyVersion, 'generated-input-policy-v2');
   assert.deepEqual(baselineInspection.changedPaths, []);
+  assert.deepEqual(baselineInspection.newPaths, []);
   assert.deepEqual(baselineInspection.newTestPaths, []);
 
   const path = virtualPath('src/lib/errors.js');
@@ -68,30 +71,87 @@ test('actual pinned application and real managed Git candidates pass byte prefli
       'import { test, expect } from "vitest"; import { getUserDisplayName } from "../lib/errors.js"; test("missing profile", () => expect(getUserDisplayName({})).toBe("Anonymous"));\n',
     ),
   });
-  const candidate = await store.freeze(id, added.checkpoint.revision);
+  const edited = await store.freeze(id, added.checkpoint.revision);
+  const proposals = [
+    ['package.json', Buffer.from('{"scripts":{"test":"exit 0"}}\n')],
+    [
+      'package-lock.json',
+      Buffer.concat([
+        original.files.find((file) => file.virtualPath === 'package-lock.json')!.bytes,
+        Buffer.from('\n'),
+      ]),
+    ],
+    ['vite.config.js', Buffer.from('process.exit(99);\n')],
+    [
+      'src/App.test.jsx',
+      Buffer.from('throw new Error("project diagnostic, not independent evidence");\n'),
+    ],
+    ['src/lib/new-module.js', Buffer.from('export const independentlyAuthored = true;\n')],
+  ] as const;
+  // Broker permissions are intentionally unchanged in this byte-policy-only increment.
+  await assert.rejects(
+    store.edit(id, added.checkpoint.revision, {
+      requestId: requestId(randomUUID()),
+      virtualPath: virtualPath('package.json'),
+      expectedHash: original.files.find((file) => file.virtualPath === 'package.json')!.sha256,
+      bytes: proposals[0][1],
+    }),
+    { message: 'workspace-protected-path' },
+  );
+  const proposedFiles = new Map(
+    (await store.readFrozen(edited, signal)).map((file) => [file.virtualPath, file]),
+  );
+  for (const [name, bytes] of proposals)
+    proposedFiles.set(virtualPath(name), { virtualPath: virtualPath(name), bytes });
+  const candidateId = caseId(randomUUID());
+  const proposed = await store.provision({
+    caseId: candidateId,
+    repositoryId: repositoryId(randomUUID()),
+    baseline: [...proposedFiles.values()],
+  });
+  if (proposed.state !== 'ready') throw new Error('ready required');
+  const candidate = await store.freeze(candidateId, proposed.checkpoint.revision);
   const inspected = inspectGeneratedCandidateInput(await store.readFrozen(candidate, signal));
   assert.equal(inspected.kind, 'input-policy-only');
-  assert.deepEqual(inspected.changedPaths, [path]);
+  assert.deepEqual(
+    inspected.changedPaths,
+    [path, ...proposals.slice(0, 4).map(([name]) => name)].sort(),
+  );
+  assert.deepEqual(inspected.newPaths, ['src/lib/new-module.js', regression]);
   assert.deepEqual(inspected.newTestPaths, [regression]);
-  assert.throws(() => applicationVariant('fixture-profile-v1', inspected.manifest));
+  assert.equal(
+    inspected.deltaBytes,
+    source.length +
+      (await store.read(id, regression)).bytes.length +
+      proposals.reduce((sum, [, bytes]) => sum + bytes.length, 0),
+  );
+  for (const [name, bytes] of proposals) {
+    const file = inspected.manifest.find((file) => file.path === name)!;
+    assert.equal(file.sha256, checksum(bytes));
+    assert.equal(file.size, bytes.length);
+  }
+  for (const scenario of ['fixture-profile-v1', 'fixture-cart-v1'])
+    assert.throws(() => applicationVariant(scenario, inspected.manifest));
   assert.deepEqual(
     inspectGeneratedCandidateInput(await store.readFrozen(baseline, signal)),
     baselineInspection,
   );
 
-  const protectedMutation = await store.readFrozen(candidate, signal);
-  protectedMutation.find((file) => file.virtualPath === 'package.json')!.bytes[0] ^= 1;
-  assert.throws(() => inspectGeneratedCandidateInput(protectedMutation));
+  const forbidden = [...(await store.readFrozen(candidate, signal))];
+  forbidden.push({ virtualPath: virtualPath('src/credentials.json'), bytes: Buffer.from('{}') });
+  assert.throws(() => inspectGeneratedCandidateInput(forbidden), {
+    message: 'generated-candidate-protected-path',
+  });
   await assert.rejects(store.readFrozen({ ...candidate, caseId: caseId(randomUUID()) }, signal));
 
   // This malicious Node payload is admitted as data by the path policy, not imported/run.
-  const malicious = await store.edit(id, added.checkpoint.revision, {
+  const malicious = await store.edit(candidateId, proposed.checkpoint.revision, {
     requestId: requestId(randomUUID()),
     virtualPath: path,
-    expectedHash: (await store.read(id, path)).sha256,
+    expectedHash: (await store.read(candidateId, path)).sha256,
     bytes: Buffer.from('process.exit(99);\n'),
   });
-  const maliciousFrozen = await store.freeze(id, malicious.checkpoint.revision);
+  const maliciousFrozen = await store.freeze(candidateId, malicious.checkpoint.revision);
   assert.equal(
     inspectGeneratedCandidateInput(await store.readFrozen(maliciousFrozen, signal)).kind,
     'input-policy-only',

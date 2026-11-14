@@ -9,15 +9,6 @@ import {
 } from '../src/generated-candidate-policy.ts';
 import { applicationVariant } from '../scripts/profile-reconciliation/application.mjs';
 
-const editable = [
-  'src/App.jsx',
-  'src/lib/errors.js',
-  'src/lib/cart.js',
-  'src/pages/RenderErrorPage.jsx',
-  'src/pages/ClickErrorPage.jsx',
-  'src/pages/AsyncErrorPage.jsx',
-  'src/pages/CartPage.jsx',
-];
 const descriptor = (
   path: string,
   bytes: Uint8Array = Buffer.from('independently authored data'),
@@ -28,65 +19,122 @@ const descriptor = (
 });
 const replace = (file: ReturnType<typeof descriptor>) =>
   installed.map((entry) => (entry.path === file.path ? file : { ...entry }));
-const regression = (slug = 'null-profile', bytes?: Buffer) =>
-  descriptor(`src/regression/generated-${slug}.test.js`, bytes);
 const inspect = inspectGeneratedCandidateManifest;
+const testPath = 'src/regression/generated-null-profile.test.js';
 
-test('generated input policy describes baseline and arbitrary allowed deltas without execution authority', () => {
+// These descriptors describe data, not evidence that baseline bytes were read.
+test('v2 accepts source, existing project tests and project configuration only as bounded input data', () => {
   assert.deepEqual(inspect(installed), {
     kind: 'input-policy-only',
-    policyVersion: 'generated-input-policy-v1',
+    policyVersion: 'generated-input-policy-v2',
     manifest: installed,
     changedPaths: [],
+    newPaths: [],
     newTestPaths: [],
     deltaBytes: 0,
   });
-  // These are descriptors, not evidence that the underlying baseline bytes were read.
-  const patch = descriptor(
-    'src/lib/errors.js',
-    Buffer.from(
-      'export function getUserDisplayName(u) { return u?.profile?.name?.trim() || "Anonymous"; }',
-    ),
-  );
-  const added = regression(
-    'null-profile',
-    Buffer.from('throw new Error("data, never host code");'),
-  );
-  const manifest = [...replace(patch), added];
-  const inspected = inspect(manifest.toReversed());
-  assert.equal(inspected.kind, 'input-policy-only');
-  assert.deepEqual(inspected.changedPaths, [patch.path]);
-  assert.deepEqual(inspected.newTestPaths, [added.path]);
-  assert.equal(inspected.deltaBytes, patch.size + added.size);
-  assert.deepEqual(
-    inspected.manifest,
-    manifest.toSorted((a, b) => a.path.localeCompare(b.path)),
-  );
-  assert.throws(() => applicationVariant('fixture-profile-v1', inspected.manifest));
-  for (const path of editable)
-    assert.deepEqual(inspect(replace(descriptor(path))).changedPaths, [path]);
-  for (const suffix of ['js', 'jsx'])
-    for (const slug of ['a', 'a'.repeat(48), 'x-y-9'])
-      assert.equal(
-        inspect([...installed, descriptor(`src/regression/generated-${slug}.test.${suffix}`)])
-          .newTestPaths.length,
-        1,
-      );
-});
-
-test('every protected baseline input is immutable and no baseline file can be removed', () => {
   for (const file of installed) {
-    assert.throws(() => inspect(installed.filter((entry) => entry.path !== file.path)), file.path);
-    if (editable.includes(file.path)) continue;
-    assert.throws(() => inspect(replace(descriptor(file.path))), file.path);
-    assert.throws(() => inspect(replace({ ...file, size: file.size + 1 })), file.path);
-    assert.throws(() => inspect(replace({ ...file, sha256: '0'.repeat(64) })), file.path);
+    const patch = descriptor(file.path);
+    const result = inspect(replace(patch));
+    assert.deepEqual(result.changedPaths, [file.path]);
+    assert.deepEqual(result.newPaths, []);
+    assert.equal(result.deltaBytes, patch.size);
+    for (const scenario of ['fixture-profile-v1', 'fixture-cart-v1'])
+      assert.throws(() => applicationVariant(scenario, result.manifest), file.path);
   }
-  // A compensating new file cannot conceal a missing baseline entry.
-  assert.throws(() => inspect([...installed.slice(1), regression()]));
+  const files = [
+    descriptor('src/lib/new-module.js'),
+    descriptor('src/App.css'),
+    descriptor('src/setupExtra.ts'),
+    descriptor('src/regression/profile-name.test.jsx'),
+    descriptor('e2e/new-flow.spec.ts'),
+    descriptor('public/icon.svg'),
+    descriptor('vitest.config.ts'),
+    descriptor('tsconfig.json'),
+  ];
+  const result = inspect([...installed, ...files].toReversed());
+  assert.deepEqual(result.newPaths, files.map((file) => file.path).sort());
+  assert.deepEqual(result.newTestPaths, [
+    'e2e/new-flow.spec.ts',
+    'src/regression/profile-name.test.jsx',
+  ]);
+  assert.deepEqual(result.changedPaths, []);
+  for (const path of [
+    'src/__tests__/new.test.ts',
+    'src/main.ts',
+    'public/image.png',
+    'eslint.config.mjs',
+    'postcss.config.cjs',
+    'tailwind.config.ts',
+    'jsconfig.json',
+  ])
+    assert.deepEqual(inspect([...installed, descriptor(path)]).newPaths, [path]);
+  assert.equal(
+    result.deltaBytes,
+    files.reduce((sum, file) => sum + file.size, 0),
+  );
+  assert.deepEqual(
+    result.manifest,
+    [...installed, ...files].sort((a, b) => a.path.localeCompare(b.path)),
+  );
 });
 
-test('unexpected paths, aliases, collisions and shadowed protected regressions are rejected', () => {
+test('inventory still requires every baseline file even with compensating additions', () => {
+  for (const file of installed) {
+    const missing = installed.filter((entry) => entry.path !== file.path);
+    assert.throws(() => inspect(missing), file.path);
+    assert.throws(() => inspect([...missing, descriptor(testPath)]), file.path);
+  }
+});
+
+test('credential, execution-policy, dependency, output and external-observer locations remain excluded', () => {
+  for (const path of [
+    '.env',
+    '.env.local',
+    '.npmrc',
+    '.git/config',
+    '.github/workflows/run.yml',
+    'node_modules/forged.js',
+    'dist/index.html',
+    'build/main.js',
+    'coverage/report.json',
+    'test-results/result.json',
+    'playwright-report/index.html',
+    'worker/recipe.mjs',
+    'scripts/run.mjs',
+    'controller/policy.json',
+    'src/policy.sh',
+    'verification.config.mjs',
+    'e2e/built-assets.spec.js',
+    'verify/built-assets.spec.js',
+    'src/.env',
+    'src/.npmrc',
+    'src/.git/config',
+    'src/node_modules/forged.js',
+    'src/dist/main.js',
+    'src/build/main.js',
+    'src/coverage/report.json',
+    'src/credentials.json',
+    'src/oauth.json',
+    'src/connection.json',
+    'src/id_rsa.json',
+    'src/id_ed25519.js',
+    'src/env.json',
+    'e2e/Built-assets.spec.js',
+    'public/secrets.json',
+    'src/token.json',
+    'public/id_rsa',
+    'public/key.pem',
+    'src/config/secret.key',
+    'src/.hidden/module.js',
+    'README.md',
+    'Dockerfile',
+    'unknown.config.js',
+  ])
+    assert.throws(() => inspect([...installed, descriptor(path)]), path);
+});
+
+test('path aliases, duplicate entries and file/directory collisions are refused in either order', () => {
   for (const path of [
     '../package.json',
     '/tmp/unit.json',
@@ -96,59 +144,57 @@ test('unexpected paths, aliases, collisions and shadowed protected regressions a
     'src/Ａpp.jsx',
     'src/App.jsx\0',
     'src/App.jsx/',
-    '.env',
-    '.git/config',
-    'node_modules/forged.js',
-    'verification.config.mjs',
-    'src/lib/new-module.js',
-    'src/setupTests.js',
-    'e2e/built-assets.spec.js',
-    'src/regression/profile-name.test.js',
-    'src/regression/generated.test.js',
-    'src/regression/generated-.test.js',
-    'src/regression/generated--x.test.js',
-    'src/regression/generated-X.test.js',
-    'src/regression/generated-a_b.test.js',
-    `src/regression/generated-${'a'.repeat(49)}.test.js`,
-    'src/regression/generated-x.test.ts',
-    'src/regression/generated-x.spec.js',
-    'src/regression/generated-x.test.js/child',
+    'src/a//b.js',
   ])
     assert.throws(() => inspect([...installed, descriptor(path)]), path);
-  assert.throws(() => inspect([...installed, { ...installed[0] }]));
-  assert.throws(() => inspect([...installed, regression(), regression()]));
+  for (const extra of [
+    [descriptor('src/app.jsx')],
+    [descriptor('src/Lib/new.js')],
+    [descriptor('src/lib/cart.js/child.js')],
+    [descriptor('src/new.js'), descriptor('src/new.js/child.js')],
+    [descriptor('src/New/a.js'), descriptor('src/new/b.js')],
+    [{ ...installed[0] }],
+    [descriptor(testPath), descriptor(testPath)],
+  ])
+    for (const files of [extra, extra.toReversed()])
+      for (const manifest of [
+        [...installed, ...files],
+        [...files, ...installed],
+      ])
+        assert.throws(() => inspect(manifest));
 });
 
-test('delta limits include changed and new files, permit exact edges and count UTF-8 bytes', () => {
+test('delta limits include all changed/new files and count UTF-8 bytes; lockfile proposals fit bounded data', () => {
   const sized = (path: string, size: number) => descriptor(path, Buffer.alloc(size, 65));
-  const paths = editable.slice(0, 4);
+  const paths = ['src/App.jsx', 'src/lib/cart.js', 'src/lib/errors.js', 'src/setupTests.js'];
   const exact = installed.map((file) =>
     paths.includes(file.path) ? sized(file.path, 64 * 1024) : { ...file },
   );
   assert.equal(inspect(exact).deltaBytes, 256 * 1024);
-  assert.throws(() => inspect([...exact, regression('one-byte', Buffer.from('x'))]));
-  for (const path of [editable[0], regression().path]) {
-    const accepted = sized(path, 64 * 1024);
-    const denied = sized(path, 64 * 1024 + 1);
-    assert.equal(
-      inspect(path === editable[0] ? replace(accepted) : [...installed, accepted]).deltaBytes,
-      64 * 1024,
-    );
-    assert.throws(() => inspect(path === editable[0] ? replace(denied) : [...installed, denied]));
+  assert.throws(() => inspect([...exact, descriptor(testPath, Buffer.from('x'))]));
+  for (const path of [paths[0], testPath, 'vite.config.js', 'package.json']) {
+    const manifest = (size: number) =>
+      installed.some((file) => file.path === path)
+        ? replace(sized(path, size))
+        : [...installed, sized(path, size)];
+    assert.equal(inspect(manifest(64 * 1024)).deltaBytes, 64 * 1024);
+    assert.throws(() => inspect(manifest(64 * 1024 + 1)));
   }
-  const four = Array.from({ length: 4 }, (_, i) => regression(`case-${i}`));
+  const lock = installed.find((file) => file.path === 'package-lock.json')!;
+  assert.ok(lock.size > 64 * 1024);
+  assert.equal(inspect(replace({ ...lock, sha256: '0'.repeat(64) })).deltaBytes, lock.size);
+  assert.equal(inspect(replace(sized(lock.path, 256 * 1024))).deltaBytes, 256 * 1024);
+  assert.throws(() => inspect(replace(sized(lock.path, 256 * 1024 + 1))));
+  const eight = Array.from({ length: 8 }, (_, i) => descriptor(`src/new-${i}.js`));
+  assert.equal(inspect([...installed, ...eight]).newPaths.length, 8);
+  assert.throws(() => inspect([...installed, ...eight, descriptor('src/ninth.js')]));
+  assert.throws(() => inspect([...replace(descriptor(paths[0])), ...eight]));
+  const four = Array.from({ length: 4 }, (_, i) => descriptor(`src/new-${i}.test.js`));
   assert.equal(inspect([...installed, ...four]).newTestPaths.length, 4);
-  assert.throws(() => inspect([...installed, ...four, regression('fifth')]));
-  const fiveChanges = installed.map((file) =>
-    editable.slice(0, 5).includes(file.path) ? descriptor(file.path) : { ...file },
-  );
-  assert.equal(inspect([...fiveChanges, ...four.slice(0, 3)]).changedPaths.length, 5);
-  assert.throws(() => inspect([...fiveChanges, ...four]));
-  assert.throws(() => inspect(replace(descriptor(editable[0], Buffer.from('😀'.repeat(16385))))));
-  // The unchanged protected lockfile exceeds 64 KiB and is not counted in the delta.
-  assert.ok(installed.find((file) => file.path === 'package-lock.json')!.size > 64 * 1024);
+  assert.throws(() => inspect([...installed, ...four, descriptor('e2e/fifth.spec.js')]));
+  assert.throws(() => inspect(replace(descriptor(paths[0], Buffer.from('😀'.repeat(16385))))));
   assert.equal(inspect(installed).deltaBytes, 0);
-  assert.throws(() => inspect(replace(sized(editable[0], workspaceLimits.fileBytes + 1))));
+  assert.throws(() => inspect(replace(sized(paths[0], workspaceLimits.fileBytes + 1))));
 });
 
 test('malformed descriptors and extra fields never carry input authority', () => {
@@ -169,7 +215,6 @@ test('malformed descriptors and extra fields never carry input authority', () =>
     { ...installed[0], kind: 'symlink' },
   ])
     assert.throws(() => inspect([file, ...installed.slice(1)]));
-  // Policy data stays detached from both caller and imported JSON mutations.
   const manifest = structuredClone(installed);
   const result = inspect(manifest);
   manifest[0].path = '.env';
@@ -185,17 +230,24 @@ test('malformed descriptors and extra fields never carry input authority', () =>
   }
 });
 
-test('literal-byte preflight hashes actual bytes and never accepts supplied descriptors or imports source', () => {
-  // Most protected bytes are deliberately synthetic; they cannot match the real pinned baseline.
+test('literal-byte preflight counts actual byte deltas without importing hostile configuration', () => {
+  // All 28 synthetic files differ from the baseline: the eight-file delta bound must reject them.
+  // The opt-in managed-Git test exercises successful hashing of actual baseline/candidate bytes.
+  const files = installed.map((file) => ({
+    virtualPath: virtualPath(file.path),
+    bytes: Buffer.from('process.exit(99);'),
+  }));
+  assert.throws(() => inspectGeneratedCandidateInput(files), {
+    message: 'generated-candidate-delta-limit',
+  });
+});
+
+test('literal-byte preflight refuses oversized, malformed and metadata-forged inputs', () => {
   const files = installed.map((file) => ({
     virtualPath: virtualPath(file.path),
     bytes: Buffer.from('unreviewed'),
   }));
-  files.find((file) => file.virtualPath === 'src/lib/errors.js')!.bytes =
-    Buffer.from('process.exit(99);');
-  assert.throws(() => inspectGeneratedCandidateInput(files), {
-    message: 'generated-candidate-protected-path',
-  });
+  // Use exact descriptor identities for this entrypoint only after hashing; no supplied hashes accepted.
   const withFirst = (file: unknown) => [file, ...files.slice(1)];
   for (const bytes of ['forged', { byteLength: 1 }, null])
     assert.throws(
@@ -225,10 +277,8 @@ test('literal-byte preflight hashes actual bytes and never accepts supplied desc
   assert.throws(
     () =>
       inspectGeneratedCandidateInput(
-        files.map((file) =>
-          file.virtualPath === 'src/lib/errors.js'
-            ? { ...file, bytes: Buffer.alloc(64 * 1024 + 1) }
-            : file,
+        files.map((file, index) =>
+          index === 0 ? { ...file, bytes: Buffer.alloc(64 * 1024 + 1) } : file,
         ),
       ),
     { message: 'generated-candidate-delta-limit' },

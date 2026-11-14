@@ -7,26 +7,48 @@ import type { BaselineFile } from './workspace.ts';
 type Descriptor = { path: string; size: number; sha256: string };
 export type GeneratedCandidateInspection = Readonly<{
   kind: 'input-policy-only';
-  policyVersion: 'generated-input-policy-v1';
+  policyVersion: 'generated-input-policy-v2';
   manifest: Descriptor[];
   changedPaths: string[];
+  newPaths: string[];
   newTestPaths: string[];
   deltaBytes: number;
 }>;
 
 // Capture the reviewed baseline privately; callers cannot select/refresh it.
 const baseline = new Map(installedInputs.map((file) => [file.path, { ...file }]));
-const editable = new Set([
-  'src/App.jsx',
-  'src/lib/errors.js',
-  'src/lib/cart.js',
-  'src/pages/RenderErrorPage.jsx',
-  'src/pages/ClickErrorPage.jsx',
-  'src/pages/AsyncErrorPage.jsx',
-  'src/pages/CartPage.jsx',
-]);
-const newTest = /^src\/regression\/generated-[a-z0-9][a-z0-9-]{0,47}\.test\.jsx?$/;
+const projectConfig =
+  /^(?:package(?:-lock)?\.json|(?:vite|vitest|playwright|postcss|tailwind|eslint)\.config\.(?:[cm]?js|ts)|(?:tsconfig|jsconfig)\.json|index\.html)$/;
+const projectFile =
+  /^(?:src|e2e|public)\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.(?:[cm]?[jt]s|[jt]sx|css|json|html|svg|png|jpe?g|webp|gif|ico)$/;
+const reserved =
+  /^(?:node_modules|dist|build|coverage|test-results|playwright-report|credentials?|secrets?|tokens?|oauth|connection|env|id_rsa|id_ed25519)(?:\.|$)/i;
+const newTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const deltaLimits = Object.freeze({ files: 8, tests: 4, fileBytes: 64 * 1024, bytes: 256 * 1024 });
+
+function editable(path: string): boolean {
+  return (
+    (projectConfig.test(path) || projectFile.test(path)) &&
+    !path.split('/').some((part) => reserved.test(part)) &&
+    path.toLowerCase() !== 'e2e/built-assets.spec.js'
+  );
+}
+
+// New paths must not alias baseline names or make an existing file a directory.
+function checkCollisions(paths: string[]) {
+  const files = new Set(paths);
+  const names = new Map<string, string>();
+  for (const path of paths) {
+    const parts = path.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const prefix = parts.slice(0, i).join('/');
+      const key = prefix.toLowerCase(); // editable paths are ASCII only
+      if ((names.has(key) && names.get(key) !== prefix) || (i < parts.length && files.has(prefix)))
+        fail('generated-candidate-path-collision');
+      names.set(key, prefix);
+    }
+  }
+}
 
 function record(value: unknown, keys: string[]): Record<string, unknown> {
   if (
@@ -43,7 +65,7 @@ function inventory(value: unknown): unknown[] {
   if (
     !Array.isArray(value) ||
     value.length < baseline.size ||
-    value.length > Math.min(workspaceLimits.files, baseline.size + deltaLimits.tests)
+    value.length > Math.min(workspaceLimits.files, baseline.size + deltaLimits.files)
   )
     return fail('generated-candidate-file-limit');
   return value;
@@ -54,6 +76,7 @@ export function inspectGeneratedCandidateManifest(value: unknown): GeneratedCand
   const seen = new Set<string>();
   const manifest: Descriptor[] = [];
   const changedPaths: string[] = [];
+  const newPaths: string[] = [];
   const newTestPaths: string[] = [];
   let totalBytes = 0;
   let deltaBytes = 0;
@@ -77,18 +100,17 @@ export function inspectGeneratedCandidateManifest(value: unknown): GeneratedCand
     if (totalBytes > workspaceLimits.workspaceBytes) fail('generated-candidate-size-limit');
     const expected = baseline.get(path);
     if (!expected || expected.size !== size || expected.sha256 !== sha256) {
-      if (expected) {
-        if (!editable.has(path)) fail('generated-candidate-protected-path');
-        changedPaths.push(path);
-      } else {
-        if (!newTest.test(path)) fail('generated-candidate-unexpected-path');
-        newTestPaths.push(path);
+      if (!editable(path)) fail('generated-candidate-protected-path');
+      if (expected) changedPaths.push(path);
+      else {
+        newPaths.push(path);
+        if (newTest.test(path)) newTestPaths.push(path);
       }
       deltaBytes += size;
       if (
-        size > deltaLimits.fileBytes ||
+        size > (path === 'package-lock.json' ? deltaLimits.bytes : deltaLimits.fileBytes) ||
         deltaBytes > deltaLimits.bytes ||
-        changedPaths.length + newTestPaths.length > deltaLimits.files ||
+        changedPaths.length + newPaths.length > deltaLimits.files ||
         newTestPaths.length > deltaLimits.tests
       )
         fail('generated-candidate-delta-limit');
@@ -97,11 +119,13 @@ export function inspectGeneratedCandidateManifest(value: unknown): GeneratedCand
   }
   for (const path of baseline.keys())
     if (!seen.has(path)) fail('generated-candidate-missing-baseline');
+  checkCollisions([...seen]);
   return {
     kind: 'input-policy-only',
-    policyVersion: 'generated-input-policy-v1',
+    policyVersion: 'generated-input-policy-v2',
     manifest: manifest.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
     changedPaths: changedPaths.sort(),
+    newPaths: newPaths.sort(),
     newTestPaths: newTestPaths.sort(),
     deltaBytes,
   };
@@ -120,8 +144,6 @@ export function inspectGeneratedCandidateInput(
     const path = virtualPath(file.virtualPath);
     if (!(file.bytes instanceof Uint8Array)) return fail('invalid-generated-candidate-bytes');
     const size = file.bytes.byteLength;
-    if ((!baseline.has(path) || editable.has(path)) && size > deltaLimits.fileBytes)
-      return fail('generated-candidate-delta-limit');
     totalBytes += size;
     if (size > workspaceLimits.fileBytes || totalBytes > workspaceLimits.workspaceBytes)
       fail('generated-candidate-size-limit');
