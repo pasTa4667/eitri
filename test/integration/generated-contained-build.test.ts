@@ -9,6 +9,7 @@ import { captureFixtureApplicationInput } from '../../src/fixture-profile-name.t
 import { inspectGeneratedCandidateInput } from '../../src/generated-candidate-policy.ts';
 import { GeneratedArtifactReceiver } from '../../src/generated-artifact-transfer.ts';
 import { checksum } from '../../src/artifacts.ts';
+import { observeGeneratedArtifacts } from '../helpers/generated-static-observer.ts';
 import { applicationVariant } from '../../scripts/profile-reconciliation/application.mjs';
 import { readFixturePolicy } from '../../scripts/profile-reconciliation/engine.mjs';
 import { WorkspaceStore, caseId, repositoryId, virtualPath } from '../../src/workspace.ts';
@@ -334,14 +335,57 @@ ENTRYPOINT ["/usr/local/bin/node", "/opt/generated-build.mjs"]
     t.diagnostic(
       `frozen revision ${frozen.revision}; ${result.files.length} inert artifacts; no acceptance receipt`,
     );
+    for (const probe of ['corrupt-handoff', 'forged-page'] as const) {
+      await assert.rejects(
+        observeGeneratedArtifacts({
+          root,
+          owner,
+          deadline,
+          seccomp,
+          policy: policy.policy,
+          artifacts: result.files,
+          probe,
+          legacySpec: original.files.find((file) => file.virtualPath === 'e2e/errors.spec.js')!
+            .bytes,
+        }),
+        probe === 'corrupt-handoff'
+          ? /static-artifact-mismatch/
+          : /external-observer-forged-page-refused/,
+      );
+    }
+    const observation = await observeGeneratedArtifacts({
+      root,
+      owner,
+      deadline,
+      seccomp,
+      policy: policy.policy,
+      artifacts: result.files,
+      legacySpec: original.files.find((file) => file.virtualPath === 'e2e/errors.spec.js')!.bytes,
+    });
+    assert.equal(observation.kind, 'artifact-data-only');
+    if (process.env.EITRI_GENERATED_OBSERVER_EVIDENCE) {
+      await mkdir(process.env.EITRI_GENERATED_OBSERVER_EVIDENCE, { recursive: true, mode: 0o700 });
+      for (const path of ['application.png', 'browser.json', 'built-proof.json', 'sandbox.txt'])
+        await writeFile(
+          join(process.env.EITRI_GENERATED_OBSERVER_EVIDENCE, path),
+          observation.files.find((file) => file.path === path)!.bytes,
+          { mode: 0o600 },
+        );
+    }
+    t.diagnostic(
+      'Separate static observer: all nine protected browser checks plus Chromium sandbox check pass; PNG and served-response hashes captured. No native receipt.',
+    );
     for (const mode of ['symlink', 'failed', 'exit-zero'])
       await assert.rejects(run(mode), /contained-build-failed/, mode);
     assert.deepEqual(inspect('image', 'eitri-application-dependencies:v1'), base);
     assert.equal(docker(['ps', '-aq', '--filter', `label=${label}=${owner}`], true), '');
     assert.equal(docker(['image', 'ls', '-q', '--filter', `label=${label}=${owner}`], true), '');
-    assert.ok(Date.now() < deadline, 'four sequential builds share one 55-second envelope');
+    assert.ok(
+      Date.now() < deadline,
+      'sequential builds and separate observer share one 55-second envelope',
+    );
     t.diagnostic(
-      'No unit/browser acceptance, observer, durable lifecycle, generated dispatch, install, inference or hosted operation.',
+      'No independent unit proof, durable lifecycle, generated dispatch, install, inference or hosted operation.',
     );
   },
 );
