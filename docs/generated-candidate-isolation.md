@@ -8,7 +8,7 @@ The operator authorizes an isolation design **and the implementation slice immed
 - [x] **R4b — byte-policy preflight:** implement/test the R3 inventory, editable-path and delta limits against literal bytes, without enabling execution (this change).
 - [ ] **R4c — isolated execution feasibility:** demonstrate the staged worker boundaries and bounded transfer/lifecycle below with actual Docker adversarial probes; keep generated dispatch closed.
   - [x] **R4c1 — bounded artifact handoff:** implement a data-only streaming receiver and actual-Docker live-tmpfs/failure/cleanup tests. See the contract and limits below.
-  - [ ] **R4c2 — build provenance:** audit the pinned build/config/plugin import path and demonstrate a source-as-data build from frozen generated inputs, with bounded handoff. No candidate module may execute in the trusted builder's Node authority.
+  - [ ] **R4c2 — build provenance (blocked):** the [targeted audit and actual-Docker probes](#r4c2--build-provenance-blocker) are implemented; the pinned worker-options transform executes candidate expressions in builder Node authority. Source-as-data building/authoritative handoff is not established. Stop for a separately reviewed build-path mechanism; keep admission closed.
   - [ ] **R4c3 — stage authority/lifecycle feasibility:** demonstrate separate subject/observer authority, sequential aggregate budgeting, durable multi-stage ownership and crash/Stop/deadline/OOM reconciliation before R4d.
 - [ ] **R4d — independent observations and admission:** implement the complete protected-obligation mapping, new versioned recipe/receipts and generated execution only after R4c and the complete R3/R4 verification pass.
 
@@ -95,6 +95,62 @@ Missing opt-in fails rather than skipping. Default tests never invoke Docker. Ne
 **Important existing verification blocker:** `test/pi-stream.test.mjs:12` / `prototypes/pi-stream.mjs:30` reject the installed global Pi 1.5.2 against the reviewed 1.5.0 source hashes. The guard/manifest/test are unchanged from HEAD, and the isolated guard failure reproduces before transport. Full verification records 2,398 passes, 125 failures and 22 cancellations; individual downstream failures are not all diagnosed. Restore the reviewed runtime or obtain a separate upgrade review, then repeat full acceptance. Do not update pins or weaken guards to make this transfer slice green.
 
 **Author-review verdict:** accept this bounded data-transfer implementation with no unresolved Critical/Important issue introduced, but **do not accept full regression readiness**. Focused checks pass 16/16, the actual-Docker test passes all eight intended cases, and separate native lint/format/build and 36 Rust tests pass. This is the requested five-axis `/skill:review`, not an independent-agent or cross-model audit. Full verification and precise outcomes are recorded in the work log; full R4c/generated execution is not accepted.
+
+## R4c2 — build provenance blocker
+
+**Audit/probe increment complete; R4c2 acceptance fails.** No trusted generated builder or artifact export is enabled. The next prerequisite is a separately reviewed build-path remedy, not R4c3/R4d or production wiring. This is a build/evidence-boundary failure inside the approved container, not a demonstrated container escape or a new vulnerability in exact-byte scripted admission.
+
+### Targeted pinned-pipeline audit
+
+Inspect the actual application's immutable `vite.config.js`: it imports `defineConfig` from `vitest/config` and `react()` from `@vitejs/plugin-react`, enables sourcemaps and defines unit-test setup/include settings. The pinned image is the existing `eitri-application-dependencies:v1`, ID `sha256:cde9827f782cbcd81a74ccefa4c5fef521546724c83ca7da2da8dcdc5c408a5f`. Its locked stack includes Vite **8.3.4**, React plugin **6.1.2**, Vitest **5.0.5** and Rolldown **1.2.14**. No package/image pin is refreshed.
+
+The audit follows config loading, React transforms/compiler discovery, PostCSS config discovery, glob transforms and worker-option evaluation. It is targeted, **not a comprehensive dependency/security audit**: the following counterexample already disproves the prerequisite.
+
+- In pinned `node_modules/vite/dist/node/chunks/node.js:3017–3022`, `evalValue(rawValue)` constructs a `new Function` around its input. Local bindings shadow `console`, `exports`, `global`, `module`, `process` and `require`; they are not a security boundary against constructor access.
+- At `:33906–33918`, `parseWorkerOptions(rawOpts, ...)` calls `evalValue` **before** its AST fallback. At `:33920–33933`, source text following `new Worker(new URL(..., import.meta.url), ...)` supplies those options. An object property IIFE can recover the builder's `process` via `({}).constructor.constructor('return process')()`, obtain `node:fs` and write a marker to the builder's scratch directory during compilation. Returning `'module'` then permits the build to finish with exit zero.
+- The protected React plugin's default path configures Oxc JSX transforms; its optional compiler import is config-controlled and disabled here. `vitest/dist/config.js` exports `defineConfig` without importing candidate tests. Those observations do not rescue the independent worker-options evaluation path.
+- PostCSS discovery and config loading are also executable paths, not implicitly inert parsing. The protected inventory prevents new configuration files; the probe explicitly selects the protected config with the native loader, disables env-file loading and uses only tmpfs cache/output. Even this narrowed invocation fails the worker-options boundary. Changing config loaders alone is not a remedy.
+- The same Vite chunk contains a glob-options `evalValue` call at `:27728`. **Do not infer it is reached by this build:** the included glob probe produces no marker. Ordinary top-level source likewise remains unexecuted in the tested fixture. Neither negative observation proves general non-execution.
+
+The opt-in test checks six audited dependency-file SHA-256 identities *inside the pinned image* before building (`test/integration/generated-build-boundary.test.ts:51–60`), as well as every frozen input's raw size/hash and read-only regular-file metadata. The image identity binds the dependency closure; the six source hashes locate this audit, not an assertion that only six files execute.
+
+Official documentation consulted: [Vite config loading](https://vite.dev/config/#config-loading) documents that configuration is executable and supports the native loader; [PostCSS options](https://vite.dev/config/shared-options#css-postcss) describe config search and inline-config behavior; [glob/worker features](https://vite.dev/guide/features#glob-import) describe build-time transforms. These are API context, **not security guarantees**. The pinned source and actual-Docker counterexample govern this result; current documentation is not a replacement dependency pin.
+
+### Reproduction, results and limits
+
+```sh
+EITRI_GENERATED_BUILD_DOCKER=1 \\
+EITRI_APPLICATION_FIXTURE_DIRECTORY=/absolute/reviewed/fixture \\
+node --test test/integration/generated-build-boundary.test.ts
+```
+
+Missing opt-in/input fails, never skips. Default tests use descriptor/data fixtures only and never invoke Docker, read the installed demonstration checkout, or evaluate generated code.
+
+The actual test provisions temporary real managed Git from the reviewed 28-file capture, checkpoints an independently authored optional-chaining repair and new supplemental test, freezes each of three source variants and reads the exact frozen bytes through `WorkspaceStore.readFrozen`. A COPY-only context gives each variant a fresh, sequential container; no candidate source is imported on the host and no `RUN`, install or candidate-supplied command is used. The added supplemental test throws if executed; it is not a passing regression assertion or test-suite evidence.
+
+| Variant | Observed result | Interpretation |
+| --- | --- | --- |
+| Ordinary top-level Node-only throw | Build exits 0, no marker | This fixture's ordinary module body is transformed, not executed in Node. |
+| Glob options with marker expression | Build exits 0, no marker | This fixture does not demonstrate glob evaluation. No broader safety inference. |
+| Worker options with marker expression | Build exits 0, worker marker exists | Allowed source executes in builder Node authority; source-to-artifact trust prerequisite fails. |
+
+An initial security-hypothesis assertion requiring **no** worker marker fails with `true !== false` after the ordinary/glob builds pass. Retain it under `.audit/generated-build/provenance-red3.log`. The committed test characterizes the blocker and requires its precise reproduction, rather than leaving a permanently failing default test, accepting any infrastructure failure, or changing production validation. Four default tests require these source descriptors to remain input-policy-only and rejected by **both** legacy scenario gates.
+
+The finite producer JSON is explicitly **untrusted-build-diagnostic-only**. These fixed reviewed payloads and the pinned source path establish the counterexample; a future arbitrary candidate's own report could not establish non-execution or faithful output. No output bundle is exported, imported, served, assigned a receipt or represented as independently validated. Hashes and exit zero cannot recover lost builder authority. The existing bounded artifact receiver is unchanged; connecting it to this untrusted builder would not repair provenance.
+
+Containers retain non-root/read-only-root, no mounts/socket/network/ports, private PID/IPC, dropped capabilities, no-new-privileges, reviewed engine/seccomp, two CPUs, 4 GiB/no extra swap, 256 tasks and 256 MiB tmpfs/shm limits. Three sequential probes share one 55-second envelope. Context/payload/framing reservations remain bounded; bounded diagnostics remain within 192 KiB. Only matching owner-label resources are removed, including on test failure; final checks require no owned containers/images and unchanged dependency image and original checkout. BuildKit cache persistence is inherited, not a claim of daemon-disk deletion or a durable multi-stage journal. Stop/crash/OOM/observer lifecycle acceptance is still R4c3's separate, unimplemented obligation.
+
+Initial harness failures are retained, not treated as the security RED: a missing private workspace directory, then `FROM sha256:<image-id>` being interpreted as a registry tag and failing at the configured resolver. The latter attempts metadata resolution and receives Bad Gateway; it does not execute candidate code. Use the already-installed, identity-checked dependency **tag** with `--pull=false`, verify ancestry and recheck the tag; no image is downloaded or dependency installed. This preserves the existing distinction between container network denial and Docker-daemon resolver traffic. Early typechecking also catches a missing test-helper declaration and a string/byte hash mismatch; a typed data-only helper and explicit Buffer fix them, without suppressions.
+
+### Five-axis `/skill:review`
+
+- **Correctness:** `test/integration/generated-build-boundary.test.ts:139` onward uses real managed revisions, complete preflight and raw input rehashing; external exit/OOM checks accompany the exact worker-marker counterexample. The default tests prove legacy admission remains closed. Neither build success nor the supplemental sentinel is mislabeled unit/browser acceptance.
+- **Readability:** three named, finite payloads live in `test/helpers/generated-build-probe.ts:2–12`; the fixed diagnostic driver is kept with its opt-in test. No generic execution/provider framework is added.
+- **Architecture:** test/documentation-only change; no controller/native/worker dispatch, receipt, testing-gate or dependency changes. The driver is deliberately not promoted into production because the prerequisite fails.
+- **Security — Critical blocker for R4c2 acceptance:** `test/helpers/generated-build-probe.ts:10–11` demonstrates the pinned `parseWorkerOptions`/`evalValue` path. Immutable configuration and source hashes do not stop candidate code from exercising builder filesystem/process authority. Keep generated admission closed and obtain a separately reviewed build-path remedy. No new production exposure is introduced by this opt-in probe.
+- **Performance:** three sequential bounded builds, finite input/context/output sizes, shared deadline and owner-scoped cleanup; default tests remain offline. Review replaces a rough context-byte estimate with conservative per-file header/padding/directory accounting. No resource/timeout increases or hidden retries.
+
+**Author-review verdict:** accept the audit/characterization increment, **reject R4c2 execution/provenance acceptance**. No independent-agent/cross-model audit is claimed. Full verification outcomes are recorded in the work log; the known Pi runtime mismatch is not fixed or concealed by this change.
 
 ## Acceptance attacks before R4 completion
 
