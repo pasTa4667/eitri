@@ -2,7 +2,8 @@
 
 - [x] Implement a contained-only build entrypoint and artifact sender; exercise real generated inputs with Docker and managed Git.
 - [x] Add and exercise the separately owned static server/browser observer (test-owned orchestration; see follow-up below).
-- [ ] Verify durable multi-stage ownership, Stop/crash/deadline/OOM reconciliation, then integrate versioned generated admission.
+- [x] Add durable build/observer intent bookkeeping with offline Stop/deadline gates and process-crash tests (see journal follow-up below).
+- [ ] Integrate the journal with inspected Docker acquisition/cleanup, verify actual Stop/crash/deadline/OOM reconciliation, then integrate versioned generated admission.
 
 This is the next bounded slice after [generated-input policy v2](generated-input-policy-v2.md), not completion of R4. Production dispatch, scripted gates, edit permissions, recipes and native receipts are unchanged. No project report or artifact becomes acceptance evidence here.
 
@@ -79,3 +80,38 @@ An initial TypeScript check catches a string passed to the byte-only checksum he
 - **Performance:** `worker/frozen-browser/generated-static-server.mjs:59` bounds requests, response bytes and connections; inventory reuses existing bounded file reads. The aggregate action deadline and sequential schedule remain unchanged. No performance improvement is claimed.
 
 **Verdict:** the separate static-server/browser observation slice is complete. Stop here. Durable stage ownership/Stop/crash/deadline/OOM reconciliation and versioned generated admission are next; full R4, R5 onward and all live-operation gates remain pending.
+
+## Follow-up — durable generated-stage intent journal
+
+- [x] Implement, review, verify and commit the durable bookkeeping prerequisite only.
+- [ ] Connect an owned Docker adapter, bounded handoff identity and filesystem guards; exercise actual lifecycle failures before versioned admission. Full R4 remains pending.
+
+`src/generated-stage-journal.ts` provides a host-only, single-action ledger for the fixed sequential **build → observer** stages. It does not execute anything, inspect Docker, consume artifacts or issue native receipts. Each snapshot is explicitly `generated-stage-bookkeeping-only`. Image/container acquisition and removal facts are supplied by a trusted future adapter, never candidate JSON; even a fully drained ledger is not acceptance evidence.
+
+The binding contains owner/run/case/action/epoch, exact frozen Git revision/input manifest, configuration digest, original admission time and an absolute deadline of at most 55 seconds. Returned deterministic names and ownership labels include the complete binding digest and stage. Input/configuration identities and the original deadline cannot be changed on reopen. There is no legacy recipe/journal migration or generated dispatch route.
+
+Each resource intent is committed before it is returned to its caller. A fixed-schema SQLite row retains at most 19 strictly parsed transition events and 32 KiB of serialized history. `BEGIN IMMEDIATE`, rollback journaling and `synchronous=FULL` make each update transactional. Replay rejects illegal ordering even if a malformed history's checksum is recomputed. The checksum detects accidental corruption; it is not a MAC or protection against an authorized database writer fabricating an otherwise legal history.
+
+The caller owns a **dedicated, private `DatabaseSync` handle** and remains responsible for file permissions/ownership, regular-file/link/identity/size guards and exclusive orchestration. This slice deliberately accepts an already opened handle instead of duplicating the existing validator's private filesystem machinery. It does not expose a path-opening API, close the caller's database or prove power-loss durability. The adapter must not connect an unguarded database to production.
+
+Before each new stage or resource intent, a synchronous current-authority/remaining-allowance callback must succeed with a positive safe integer, and the original deadline must remain unexpired. Missing/async callbacks, exhausted allowance and clocks preceding admission fail without a committed event. These are **ledger admission gates**, tested with a synthetic Stop callback, not production global-Stop/Docker enforcement. An intent is not permission for a later unchecked Docker call: the future adapter must check current controller authority and enforce the remaining aggregate deadline on every new external operation, including container start.
+
+Already admitted acquisition/exit/removal facts may settle while stopped, expired or recovering. Resource IDs must be canonical, previously intended and not reused; removal must match the recorded ID, with the container removed before its image. Missing exit/removal facts prevent drainage. Nonzero/OOM facts remain explicit and block the observer even after bookkeeping drainage. These OOM facts are synthetic tests, not an actual Docker OOM experiment.
+
+Reopen requires the exact expected binding and an existing valid schema/record; it never initializes a missing record. It durably marks the action **recovery-only**, also fencing old ledger handles from new intents. Repeated reopen is idempotent. Previously uncertain acquisition intents and known IDs remain visible for inspection/cleanup, but no new acquisition can be requested. Unknown intent does not become absence, removal or success. Actual label-checked resource discovery, uncertain daemon-build completion, orphan/descendant handling, artifact-transfer retention, cleanup deadlines, cache/disk reclamation and retry policy remain adapter/integration work.
+
+### Verification and five-axis author review (`/skill:review`)
+
+TDD first fails on the absent journal module. A later focused regression fails specifically because an omitted authority callback could bypass admission; the implementation now requires it at runtime as well as in TypeScript. A type check exposes control-flow narrowing/discriminant issues; explicit never-function typing and separate event discriminants fix them without casts hiding errors or suppressions.
+
+All **15 new tests pass**, including six actual child-process SIGKILL/file-backed SQLite reopen cases: build and observer at image-intent, container-intent and acquired-container boundaries. They compare the exact retained snapshot/budget and require recovery-only refusal, preserving uncertain facts rather than inventing cleanup. Other tests cover sequential drainage, synthetic Stop/Start, deadline/allowance exhaustion, malformed/duplicate/wrong-ID facts, failed/OOM stage refusal, wrong frozen/action ownership, missing/corrupt/checksum-forged histories and detached snapshots. No Docker, project code, credentials or hosted operation is executed.
+
+Final **`npm run verify:all` passes 2,590 Node / 36 Rust tests**, zero failures/cancellations/skipped/ignored tests, with lint/format/type/syntax checks passing. The normal locked Rust build passes; existing dependency future-compatibility notices remain. Logs, the initial REDs and original uncommitted patch are retained under `.audit/generated-stage-journal/`. Earlier actual-Docker build/observer evidence above is not claimed as newly rerun.
+
+- **Correctness:** `src/generated-stage-journal.ts:131` replays transitions before every mutation; `test/generated-stage-journal.test.ts:275` preserves both stages across actual process death. Drainage and synthetic failure facts never manufacture check evidence. No unresolved Critical/Important issue within this bookkeeping increment.
+- **Readability:** fixed stage/resource/event names keep the ledger specific to this workflow; no command runner, generic persistence framework or hidden retry is added.
+- **Architecture:** `src/generated-stage-journal.ts:202` explicitly borrows a host-owned SQLite handle. Filesystem/Docker authority stays outside the ledger; controller, legacy recipes, test-owned build/observer orchestration and native admission remain unchanged.
+- **Security:** `src/generated-stage-journal.ts:274` validates authority on the mutation line; `:250` validates bounded schema/history and exact expected ownership. The missing-callback review finding is fixed and regression-tested. No candidate bytes enter SQL identifiers, commands or executable host input. This is an author review, not an independent-agent, container-escape or production lifecycle audit.
+- **Performance:** at most two stages, four resources and 19 events in one 32-KiB row bound replay and storage work; no network, subprocess or polling loop is introduced. Synchronous SQLite is consistent with the existing controller journals; no performance improvement is claimed.
+
+**Verdict:** durable stage-intent bookkeeping is complete. Commit only this bounded prerequisite and stop. Next: integrate owned Docker acquisition/inspection/removal and the handoff with this journal and private filesystem guards, then demonstrate actual Stop/crash/deadline/OOM/descendant behavior before versioned admission. Full R4, R5 onward and all live-operation gates remain pending.
