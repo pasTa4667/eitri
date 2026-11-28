@@ -312,10 +312,12 @@ It uses the case-store port from B1. The Validation module's authority port is n
 **Scope:** M
 
 ### ◆ Checkpoint B: Active-work budget complete
-- [ ] `npm run verify:all` is green, with the count explained.
-- [ ] `RuntimeHost` has 7 members, and `controller.ts` is ≤ ~1,100 lines.
+- [x] `npm run verify:all` exits 0: 2,594 Node tests (Checkpoint A 2,559 + 14 in B2 − 12 moved + 33 in B4; every move has a `docs/testing.md` row) and 36 Rust tests.
+- [ ] `RuntimeHost` has 7 members (done), and `controller.ts` is ≤ ~1,100 lines (**1,136**; review finding I1).
 - [ ] Manual smoke as in Checkpoint A, plus Pause/Continue on a scripted session across a controller restart.
-- [ ] `docs/work-log.md` entry. Merge `refactor/active-work-budget` after your review.
+  - Automated HTTP smoke of `src/main.ts` passes: queued case paused, still paused with its allowance after a restart, Continue runs it to needs-attention; Check now settles both cases. Native click-through pending.
+- [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-b/`.
+- [ ] Human sign-off (including review findings I1–I2) and merge of `refactor/active-work-budget`; Phase C has not started.
 
 ---
 

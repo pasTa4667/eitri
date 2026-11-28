@@ -92,7 +92,7 @@ T0 baseline + test layout + architecture test
 - [x] B2: Extract the budget module (catalogue side) with interface tests
 - [x] B3: Action lease in NativeCase and Validation; `RuntimeHost` down to 7 members
 - [x] B4: Move deadline tests to the budget interface
-- [ ] **Checkpoint B** (human review)
+- [ ] **Checkpoint B** (automated gates verified; native smoke, size/criterion decisions I1–I2 and human sign-off pending)
 
 ### Phase C: Contained browser validator
 - [ ] C1a: Docker client seam and CLI adapter, with adapter tests
