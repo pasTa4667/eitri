@@ -57,20 +57,18 @@ The command reads the same fixed 1Password field once, then uses the [read-only 
 
 Production polling, diagnostic-text ingestion, review/assignment dispatch, and controller wiring remain unimplemented. The controller must verify API permissions and behavior before enabling updates. `npm start` is unchanged and still runs only synthetic cases.
 
-## Complete OpenAI sign-in at M4
+## Complete Pi sign-in at M4
 
-**Pi versions are not pinned.** Update the installed Pi and project Pi packages alongside other dependencies; require passing compatibility tests, not historical version/hash matches. Keep the lockfile for reproducible installs. See the [current policy](pi-version-policy.md). The operator's [direct Eitri login experiment](openai-login-test.md) was rejected by OpenAI for the Enterprise workspace (`3p_delegated_access_policy_denied`), independently of the unresolved [ID-token validation finding](openai-identity-review.md). Do not repeatedly retry that denied route, buy a personal subscription or substitute a paid API key. The private offline credential module remains available but is not connected to production.
-
-The separately approved [Pi-runtime feasibility prototype](pi-runtime-prototype.md) uses the actual installed Pi CLI **1.4.0**, with Pi managing its existing OAuth credentials. One real tools-disabled streamed turn passed on `openai-codex/gpt-6.1-sol`. No new browser sign-in, token copying or Eitri registration was needed. The exact workspace identity was not independently inspected; this is operational evidence, not an entitlement/policy audit.
+The selected v1 route is the dedicated Pi-managed Eitri profile, not direct Eitri OAuth or a nested Pi RPC agent loop. Use the [dedicated-profile login command](pi-profile-login.md) with explicit operator presence. Do not copy credentials from another client, share the profile with independent clients or substitute an API key.
 
 ```sh
-npm run --silent probe:pi-runtime          # help only
-npm run --silent probe:pi-runtime -- --run # deliberately repeat the fixed real inference
+npm run test:pi-login                    # help only
+npm run test:pi-login -- --run           # explicit browser sign-in
 ```
 
-The real probe uses a temporary empty project, an ephemeral session, disabled tools/resources and fixed synthetic input. It may consume subscription allowance and Pi may refresh its own credentials. It does not submit repository contents or your current conversation, change global settings, use a key fallback, or perform source edits. The default command and ordinary tests do not call a provider. On failure it stops rather than selecting another model/provider. After changing Pi, run `npm run verify:all` before relying on the integration. Live probes still require explicit authorization.
+Login is separate from inference. Bounded live/native commands remain opt-in and require explicit authorization; ordinary tests use synthetic credentials/transports. See [testing](testing.md) for maintained commands and retired experiments, and the [build plan](build-plan.md) for production-readiness gates. Successful bounded probes do not enable production dispatch.
 
-This is not in the operator UI and does not replace the current controller or Pi Durable architecture. Runtime/tool compatibility design and a separately approved controlled tool-using turn are still required. The earlier direct OAuth experiment and its synthetic characterization remain documented, but are no longer the next setup step.
+Pi versions are not pinned. Keep the lockfile for reproducible installs, then run `npm run verify:all` and relevant opt-in integration checks after updates. See the [current policy](pi-version-policy.md).
 
 ## Keep operator actions explicit
 

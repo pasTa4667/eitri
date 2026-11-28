@@ -1,6 +1,8 @@
 # Offline OpenAI credential integration
 
-The offline credential slice in [M4](build-plan.md#current-m4-subscription-access-slices) is implemented in [`src/openai-credentials.ts`](../src/openai-credentials.ts), using Pi AI 1.3.0's public `CredentialStore` and `Models` interfaces. It is not wired into `npm start`, GPUI, case stores or worker dispatch. This module exposes no login or inference command. The separate [opt-in login-only experiment](openai-login-test.md) uses its saved installation identity but does not save returned tokens or activate credentials. All verification uses synthetic credentials in temporary directories and mocked token responses; no existing credential store is read.
+> **Retired experiment.** The unused application-owned credential store and its tests have been removed with the direct Eitri OAuth route. Pi now owns the dedicated profile's credentials. Storage paths below are historical; cleanup does not inspect or delete any existing credential files. See [testing](testing.md).
+
+The offline credential slice in [M4](build-plan.md#current-m4-subscription-access-slices) was implemented in the now-removed `src/openai-credentials.ts`, using Pi AI 1.3.0's public `CredentialStore` and `Models` interfaces. It is not wired into `npm start`, GPUI, case stores or worker dispatch. This module exposes no login or inference command. The separate [opt-in login-only experiment](openai-login-test.md) uses its saved installation identity but does not save returned tokens or activate credentials. All verification uses synthetic credentials in temporary directories and mocked token responses; no existing credential store is read.
 
 ## Storage and identity
 

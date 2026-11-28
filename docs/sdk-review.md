@@ -4,7 +4,7 @@
 
 Pi versions and historical source hashes are no longer pinned; the [current policy](pi-version-policy.md) requires passing compatibility tests after updates. The original review below used published Pi Durable 1.3.0. Its differences and `docs/evidence/sdk-approved.json` remain historical evidence, not a current allowlist.
 
-M0 now has a controller implementation with 23 passing native-SQLite, dispatch, recovery, lifecycle, and HTTP tests. Evidence is `docs/evidence/m0-tests.txt`. The compatibility prototype below remains throwaway and is not itself M0 acceptance.
+M0 now has a controller implementation with 23 passing native-SQLite, dispatch, recovery, lifecycle, and HTTP tests. Evidence is `docs/evidence/m0-tests.txt`. The throwaway compatibility prototype below is retired and removed; maintained controller/native recovery and workflow tests supersede it. Its observations remain historical, not M0 acceptance.
 
 ## Inspect the current installation
 
@@ -25,7 +25,7 @@ The comparison covers five files, not the entire SDK or all transitive dependenc
 
 ## Compatibility prototype
 
-Run `npm run probe:sdk`. The throwaway program is `prototypes/sdk-compatibility.mjs`. It uses a temporary real SQLite file and a counting faux provider. It deletes only the temporary directory it created.
+The former `probe:sdk` command and `prototypes/sdk-compatibility.mjs` are removed. Use `npm run verify:all` for compatibility and `npm run check:sdk` for inventory only; see [testing](testing.md). The following describes the historical temporary-SQLite/counting-faux-provider experiment.
 
 Observed results are retained in `docs/evidence/sdk-probe.json`.
 

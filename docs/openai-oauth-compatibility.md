@@ -1,5 +1,7 @@
 # OpenAI OAuth compatibility prerequisite
 
+> **Retired experiment.** The direct Eitri OAuth characterization, command and tests have been removed. Negative observations about that abandoned route are historical evidence, not compatibility requirements for the selected Pi-managed profile. See [testing](testing.md).
+
 ## Current decision
 
 **The direct Eitri route is now parked.** The operator's browser reports that the Enterprise workspace does not support this OSS sign-in flow. A separately approved [actual-Pi RPC prototype](pi-runtime-prototype.md) subsequently completes one tools-disabled synthetic inference using Pi-owned `openai-codex` OAuth. That distinct route does not fix the findings below or authorize an architecture replacement. Current work moves to runtime compatibility design, not another direct-login attempt.

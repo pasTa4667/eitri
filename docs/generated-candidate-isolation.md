@@ -1,10 +1,18 @@
 # R4 — generated-candidate isolation design and first slice
 
+## Current generated-change policy and next step
+
+[ADR 0006](adr/0006-contained-execution-and-human-review.md) replaces the deep project tamper-proofing requirements below. Candidate code/configuration may execute inside the contained build worker; project test/build/config changes are reviewable PR changes. R4c2's source-evaluation finding remains valid but its source-as-data remedy gate is retired by operator decision, not fixed by code. Exhaustive separate-subject replication of every project assertion is no longer required. Keep containment, separate external acceptance checks, immutable revision inputs, truthful evidence and manual merge.
+
+**Next bounded slice:** revise generated-input byte-policy admission/tests for source, test and project/build configuration deltas without enabling execution. Then prove contained build/handoff, external observations and owned Stop/crash/deadline/cleanup before versioned generated admission. R4 remains pending; the current production/scripted gates have not changed.
+
+The stage table, old task checklist and reviews below record the earlier design and probe results. Use ADR 0006 for current requirements; do not resume the retired build-remedy gate or mark its security hypothesis as passing.
+
 ## Current Pi compatibility policy
 
-The [test-based Pi policy](pi-version-policy.md) supersedes the historical Pi 1.5.0/1.5.2 source-guard blocker recorded below. Newer Pi versions are allowed when tests pass; worker/dependency-image identities and the R4c2 build-provenance blocker remain unchanged. Historical failed runs below are not rewritten as passing results.
+The [test-based Pi policy](pi-version-policy.md) supersedes the historical Pi 1.5.0/1.5.2 source-guard blocker recorded below. Newer Pi versions are allowed when tests pass; worker/dependency-image identities remain unchanged. The later ADR 0006 separately retires R4c2's source-as-data requirement. Historical failed runs below are not rewritten as passing results.
 
-## Authorization and status
+## Historical authorization and implementation status
 
 The operator authorizes an isolation design **and the implementation slice immediately following it**, not a stop after documentation. Split R4 under the build plan's small-increment rule:
 

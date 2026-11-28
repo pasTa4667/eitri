@@ -1506,6 +1506,16 @@ Final focused verification passes **61/61**. Final **`npm run verify:all` exits 
 
 Five-axis author review finds no unresolved Critical/Important issue introduced by this compatibility-policy change; no independent-agent audit is claimed. The pre-existing Critical R4c2 provenance blocker remains explicit. No Docker, candidate execution, original demonstration checkout access/write, credentials/profile/login/inference, hosted APIs, publication, merge/deployment or production activation occurs. Commit this prerequisite and stop; do not claim the blocked build-path step is implemented.
 
+## Revised generated-change trust policy — operator decision
+
+The operator explicitly accepts candidate influence over project builds/tests because the complete PR is reviewed by a human, and prioritizes containment and credential/workspace protection instead. [ADR 0006](adr/0006-contained-execution-and-human-review.md) records that trade-off and supersedes R3/R4's immutable-project-file, source-as-data builder and exhaustive independent-unit-mapping prerequisites. R4c2's observed source evaluation remains a valid historical finding; its remedy gate is retired by policy, not fixed or relabeled as passing.
+
+The build plan and current-policy notices now permit proposed source/test/project-build configuration changes, retain externally controlled acceptance checks, and distinguish project diagnostics from controller/observer facts. Path/size/revision checks, original-checkout and case isolation, pinned worker/dependency environments, no host execution/secrets/general network, deadlines/Stop/cleanup, one-use revision-bound evidence and manual merge/deployment remain required. Proposed manifest changes do not authorize installation or image refresh; incompatible checks remain unsupported. No runtime guard, test expectation, dependency or execution permission changes in this documentation update.
+
+The next bounded implementation slice is the revised generated-input byte policy and its tests, without execution admission. Contained build/handoff, separate external acceptance observations and stage lifecycle verification remain pending. This decision does not itself start that slice or authorize inference, hosted calls, publication or production activation. Pre-existing operator edits in `docs/build-plan.md` are retained, with only the agreed policy/task wording amended.
+
+Five-axis author review: the documents distinguish accepted risk from remaining boundaries and planned behavior from current enforcement; ADR 0006 is linked from the plan and earlier contracts without erasing historical probes. No runtime/architecture or performance change is introduced. Documentation verification checks diff whitespace and local link targets; runtime tests are not rerun for this Markdown-only decision. No independent-agent review is claimed.
+
 ## R4 — revised generated-input byte policy, without execution
 
 - [x] Implement the next bounded byte-policy slice, review, verify and commit; stop before execution integration.

@@ -1,5 +1,7 @@
 # Pi runtime feasibility checkpoint
 
+> **Retired experiment.** The RPC feasibility runner, command, fixtures and tests have been removed. The selected route is stream-only inference with Pi Durable retaining the agent loop; no RPC agent is nested inside it. See [testing](testing.md).
+
 ## Decision and scope
 
 The operator authorizes a **prototype before any architecture replacement**. The direct Eitri sign-in attempt was denied by OpenAI with `3p_delegated_access_policy_denied` and the browser explanation that open-source app sign-in is unavailable for the selected Enterprise workspace. This is operator-reported browser evidence, not a captured terminal verdict, an ID-token-validation failure or a general claim that all Enterprise integrations are unavailable. The request ID is `b69b721b-eeea-4fb4-8cd8-1fbef16b4f1a`.
@@ -42,7 +44,7 @@ npm run --silent probe:pi-runtime -- --run # deliberate repeat of the real exper
 node --test test/pi-runtime.test.mjs       # offline fake-child protocol tests only
 ```
 
-The prototype is [`prototypes/pi-runtime.mjs`](../prototypes/pi-runtime.mjs). It is a fixed, Mac-installation-specific experiment, not a general RPC client or a production route. Its 60-second overall deadline includes a ten-second auth-preflight cap; child teardown escalates to SIGKILL after one second and waits for process closure before deleting its generated temporary directory. It never restores or edits global settings and never reads a credential file itself. Pi can legitimately refresh its own OAuth state. Changing the installed CLI version requires reviewing the prototype's version/contract guard, not silently upgrading anything.
+The prototype was the now-removed `prototypes/pi-runtime.mjs`. It is a fixed, Mac-installation-specific experiment, not a general RPC client or a production route. Its 60-second overall deadline includes a ten-second auth-preflight cap; child teardown escalates to SIGKILL after one second and waits for process closure before deleting its generated temporary directory. It never restores or edits global settings and never reads a credential file itself. Pi can legitimately refresh its own OAuth state. Changing the installed CLI version requires reviewing the prototype's version/contract guard, not silently upgrading anything.
 
 **The actual experiment passed.** On 2026-10-25, the existing Pi 1.4.0 executable completed one streamed `openai-codex/gpt-6.1-sol` assistant turn with the exact synthetic marker, zero tool executions, non-aborted settlement and exit 0. Pi's non-secret preflight reported configured OAuth. The global settings file's bytes were unchanged. [Retained observations](evidence/pi-runtime/actual.json) include selected installed-source hashes, scope and limitations, not tokens, raw stderr, wire transcripts or thoughts. No new browser sign-in or Eitri client registration was needed. No other model is claimed tested.
 

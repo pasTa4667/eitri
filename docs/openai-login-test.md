@@ -1,5 +1,7 @@
 # OpenAI login-only experiment
 
+> **Retired experiment.** The direct Eitri OAuth experiment, login command and tests have been removed. The dedicated Pi-managed profile is the selected route; this document records historical scope/results, not runnable instructions. See [testing](testing.md).
+
 ## Accepted decision
 
 The operator approves a **manual, opt-in token-exchange experiment on Pi AI/Pi Durable 1.3.0**, without waiting for an upstream identity-validation correction. Occasional browser reauthentication remains acceptable. A successful login exchange and complete ID-token validation are different properties; the SDK gap does not demonstrate that login fails or that OpenAI accepts fake credentials.
@@ -28,7 +30,7 @@ The final JSON uses only fixed status fields. Exit 0 / `token-exchange-succeeded
 
 ## Data and lifetime boundaries
 
-- [`scripts/test-openai-login.mjs`](../scripts/test-openai-login.mjs) invokes the public provider-owned `OAuthAuth.login` directly. It never invokes `Models.login`, which would write returned credentials. No refresh, discovery, model request, API-key resolution, alternate-provider route or production dispatch is called.
+- The former `scripts/test-openai-login.mjs` invoked the public provider-owned `OAuthAuth.login` directly. It never invokes `Models.login`, which would write returned credentials. No refresh, discovery, model request, API-key resolution, alternate-provider route or production dispatch is called.
 - The [existing private Eitri store](openai-credentials.md) supplies only Eitri's app name and stable installation UUID, and is closed before OAuth begins. First use may create `~/.eitri-oauth/credentials.sqlite` with an empty credential state and its 0700/0600 protections. Reading its state may load previously saved Eitri credentials into this process, but they are not used, refreshed, replaced or deleted. No Pi/Codex CLI credentials or 1Password items are read. There is no second installation-identity store or schema change.
 - Returned credentials are not retained in a store, printed, exposed to GPUI or used for inference. The result is discarded and the disposable process exits. This is process-lifetime disposal, **not guaranteed memory zeroization** or forensic erasure from OS dumps/backups. The browser necessarily handles the authorization URL; no promise is made about browser history or provider records.
 - Browser launching uses fixed `/usr/bin/open`, argument-array execution without a shell, a ten-second child deadline and an allowlisted environment excluding provider/vault secrets. Only the exact OpenAI authorization origin/path and Eitri host/name/loopback URI are accepted. SDK notifications and raw errors are not printed; notification failures abort instead of throwing before the SDK establishes its cleanup.

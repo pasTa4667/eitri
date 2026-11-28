@@ -1,5 +1,7 @@
 # Frozen browser snapshot delivery prototype
 
+> **Retired experiment.** The throwaway frozen-COPY runner/driver/Dockerfile have been removed. Maintained frozen-workspace/validator tests and opt-in Docker integrations cover delivery, containment and recovery. See [testing](testing.md).
+
 The prototype decision is settled. Controlled image COPY delivers frozen A to a non-root sandboxed browser after the workspace advances to B, without host mounts or project Node execution. This is a throwaway instrument, not a shipping validation interface or M2 acceptance.
 
 ## Delivery choice

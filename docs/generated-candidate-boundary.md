@@ -1,6 +1,10 @@
 # R3 — generated-candidate execution boundary
 
-## Decision and scope
+## Current decision
+
+[ADR 0006](adr/0006-contained-execution-and-human-review.md) supersedes this document's immutable-project-file and tamper-proof build/evidence prerequisites. Source, tests and project/build configuration may be proposed for human PR review. Containment, credential/workspace isolation, externally controlled acceptance checks and revision-bound evidence remain required. Generated admission is still pending implementation; existing scripted gates remain unchanged. The review below is historical evidence, not a requirement to restore the rejected protections.
+
+## Historical decision and scope
 
 **R3 review complete; R4 execution admission blocked.** Keep exact scripted-byte admission unchanged. The current worker provides a reviewed containment envelope, but does not establish independent validation evidence for arbitrary model-authored Node source/tests. A path allowlist alone cannot close that gap. This review authorizes neither a broader execution policy nor a containment relaxation.
 
