@@ -1,0 +1,304 @@
+import { mkdir, lstat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { ControlError, fail, text, uuid } from '../domain.ts';
+import {
+  WorkspaceStore,
+  caseId,
+  repositoryId,
+  sha256,
+  virtualPath,
+  workspaceLimits,
+} from '../workspace.ts';
+import { hasFields, offlineSourceDigest, sameAction } from './action-source.ts';
+import { ValidationRecords } from './records.ts';
+import type { OfflineWorkerJournalOptions, OfflineWorkspaceOptions } from './types.ts';
+import type { Case } from '../domain.ts';
+
+export type ValidationOptions = {
+  offlineWorkspace?: OfflineWorkspaceOptions;
+  offlineWorkerJournal?: OfflineWorkerJournalOptions;
+  offlineWorkerAcceptance?: true;
+  offlineWorkerConsumption?: true;
+  fault?: (point: string, caseId: string) => void;
+};
+
+// Controller-owned capabilities (ADR-0007). Every call runs on Controller state; the
+// module never begins a SQLite transaction of its own.
+export type ValidationPorts = Readonly<{
+  transaction<T>(work: () => T): T;
+  closing(): boolean;
+  getCase(id: string): Case;
+  hasCases(): boolean;
+  // Raw catalogue value of the case's live action, if any (owned by the active-work budget).
+  actionRecord(caseId: string, actionId: string): string | undefined;
+  // Session transition after the workspace binding becomes uncertain; runs inside transaction().
+  park(caseId: string, reason: string): void;
+}>;
+
+// Static option checks, run before Controller.open touches storage. Error order is unchanged.
+export function normalizeValidationOptions<O extends ValidationOptions>(options: O): O {
+  options = { ...options };
+  if (options.offlineWorkerConsumption !== undefined && options.offlineWorkerConsumption !== true)
+    fail('invalid-offline-worker-consumption');
+  if (
+    options.offlineWorkerConsumption &&
+    (!options.offlineWorkspace || !options.offlineWorkerJournal || !options.offlineWorkerAcceptance)
+  )
+    fail('offline-worker-consumption-configuration-required');
+  if (options.offlineWorkerAcceptance !== undefined && options.offlineWorkerAcceptance !== true)
+    fail('invalid-offline-worker-acceptance');
+  if (
+    options.offlineWorkerAcceptance &&
+    (!options.offlineWorkspace || !options.offlineWorkerJournal)
+  )
+    fail('offline-worker-acceptance-configuration-required');
+  if (options.offlineWorkerJournal !== undefined) {
+    const journal = options.offlineWorkerJournal;
+    if (
+      !journal ||
+      typeof journal !== 'object' ||
+      Array.isArray(journal) ||
+      !options.offlineWorkspace ||
+      !hasFields(journal, ['directory', 'ownerId', 'configurationDigest']) ||
+      !text(journal.directory, 4096) ||
+      !uuid(journal.ownerId) ||
+      journal.ownerId !== journal.ownerId.toLowerCase()
+    )
+      fail('invalid-offline-worker-journal');
+    options.offlineWorkerJournal = {
+      directory: resolve(journal.directory),
+      ownerId: journal.ownerId,
+      configurationDigest: sha256(journal.configurationDigest),
+    };
+  }
+  if (options.offlineWorkspace) {
+    const offline = options.offlineWorkspace;
+    const workerScenarioId = offline.workerScenarioId;
+    if (
+      workerScenarioId !== undefined &&
+      workerScenarioId !== 'synthetic-click-v1' &&
+      workerScenarioId !== 'profile-name-v1' &&
+      workerScenarioId !== 'fixture-profile-v1' &&
+      workerScenarioId !== 'fixture-cart-v1'
+    )
+      fail('invalid-offline-worker-scenario');
+    if (workerScenarioId !== undefined && !options.offlineWorkerJournal)
+      fail('offline-worker-scenario-journal-required');
+    if (!Array.isArray(offline.baseline) || offline.baseline.length > workspaceLimits.files)
+      fail('workspace-size-limit');
+    options = {
+      ...options,
+      offlineWorkspace: Object.freeze({
+        workerScenarioId: workerScenarioId ?? 'synthetic-click-v1',
+        repositoryId: repositoryId(offline.repositoryId),
+        regressionDirectory: virtualPath(offline.regressionDirectory),
+        baseline: offline.baseline.map((file) => {
+          if (
+            !file ||
+            !hasFields(file, ['virtualPath', 'bytes']) ||
+            !(file.bytes instanceof Uint8Array) ||
+            file.bytes.byteLength > workspaceLimits.fileBytes
+          )
+            return fail('workspace-file-size-limit');
+          return { virtualPath: virtualPath(file.virtualPath), bytes: Buffer.from(file.bytes) };
+        }),
+      }),
+    };
+  }
+  return options;
+}
+
+export class Validation {
+  // Transitional during Phase A: Controller code that has not moved yet still reaches these.
+  records: ValidationRecords;
+  workspaces?: WorkspaceStore;
+  private queue: Promise<unknown> = Promise.resolve();
+  private directory: string;
+  private db: DatabaseSync;
+  private options: ValidationOptions;
+  private ports: ValidationPorts;
+  constructor(
+    directory: string,
+    db: DatabaseSync,
+    options: ValidationOptions,
+    ports: ValidationPorts,
+  ) {
+    this.directory = directory;
+    this.db = db;
+    this.options = options;
+    this.ports = ports;
+    this.records = new ValidationRecords(db, options, (id) => ports.getCase(id));
+  }
+  // Records the planned binding; runs inside the admission transaction.
+  planWorkspace(id: string) {
+    if (this.options.offlineWorkspace)
+      this.records.saveBinding({
+        caseId: id,
+        repositoryId: this.options.offlineWorkspace.repositoryId,
+        sourceDigest: this.records.sourceDigest!,
+        state: 'planned',
+      });
+  }
+  drained(): Promise<unknown> {
+    return this.queue;
+  }
+  close(): Promise<void> | undefined {
+    return this.workspaces?.close();
+  }
+  async open() {
+    const row = this.db.prepare("SELECT value FROM metadata WHERE key='offline_workspace'").get();
+    const offline = this.options.offlineWorkspace;
+    if (!offline) {
+      if (
+        row ||
+        this.db.prepare('SELECT case_id FROM workspace_bindings LIMIT 1').get() ||
+        this.db.prepare('SELECT action_id FROM action_sources LIMIT 1').get()
+      )
+        fail('offline-workspace-required');
+      return;
+    }
+    this.records.sourceDigest = offlineSourceDigest(offline);
+    if (row) {
+      const saved = JSON.parse(String(row.value));
+      if (
+        !saved ||
+        !hasFields(saved, ['version', 'sourceDigest', 'state']) ||
+        saved.version !== 1 ||
+        saved.sourceDigest !== this.records.sourceDigest ||
+        !['opening', 'ready'].includes(saved.state)
+      )
+        fail('offline-workspace-configuration-mismatch');
+    } else {
+      if (this.ports.hasCases()) fail('offline-workspace-migration-required');
+      this.db.prepare('INSERT INTO metadata VALUES (?,?)').run(
+        'offline_workspace',
+        JSON.stringify({
+          version: 1,
+          sourceDigest: this.records.sourceDigest,
+          state: 'opening',
+        }),
+      );
+    }
+    const directory = join(this.directory, 'workspaces');
+    if (!row) await mkdir(directory, { mode: 0o700 });
+    else {
+      for (const name of ['workspace-owner', 'journal.sqlite']) {
+        const stat = await lstat(join(directory, name));
+        if (!stat.isFile() || stat.isSymbolicLink()) fail('offline-workspace-store-missing');
+      }
+    }
+    this.workspaces = await WorkspaceStore.open({
+      directory,
+      regressionDirectory: offline.regressionDirectory,
+      fault: (point, id) => this.options.fault?.(`workspace-${point}`, id),
+    });
+    this.db.prepare("UPDATE metadata SET value=? WHERE key='offline_workspace'").run(
+      JSON.stringify({
+        version: 1,
+        sourceDigest: this.records.sourceDigest,
+        state: 'ready',
+      }),
+    );
+  }
+  serial<T>(work: () => Promise<T>): Promise<T> {
+    if (this.ports.closing()) return Promise.reject(new ControlError('controller-closed'));
+    const next = this.queue.then(work);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+  ready(id: string): boolean {
+    return !this.options.offlineWorkspace || this.records.binding(id).state === 'ready';
+  }
+  parkWorkspace(id: string, error: unknown) {
+    const reason = error instanceof ControlError ? error.code : 'workspace-recovery-failed';
+    this.ports.transaction(() => {
+      this.records.saveBinding({
+        caseId: id,
+        repositoryId: this.options.offlineWorkspace!.repositoryId,
+        sourceDigest: this.records.sourceDigest!,
+        state: 'uncertain',
+        reason,
+      });
+      this.ports.park(id, reason);
+    });
+  }
+  async provision(id: string) {
+    if (!this.options.offlineWorkspace) return;
+    await this.serial(async () => {
+      try {
+        const binding = this.records.binding(id);
+        if (binding.state === 'uncertain') return;
+        let workspace;
+        if (binding.state === 'planned') {
+          this.records.saveBinding({ ...binding, state: 'provisioning' });
+          this.options.fault?.('after-workspace-provision-intent', id);
+          workspace = await this.workspaces!.provision({
+            caseId: caseId(id),
+            repositoryId: binding.repositoryId,
+            baseline: this.options.offlineWorkspace!.baseline,
+          });
+          this.options.fault?.('after-workspace-provision-effect', id);
+        } else workspace = await this.workspaces!.inspect(caseId(id));
+        if (
+          workspace.caseId !== id ||
+          workspace.repositoryId !== binding.repositoryId ||
+          workspace.state !== 'ready'
+        )
+          return fail('workspace-binding-not-ready');
+        if (binding.state === 'ready') {
+          if (workspace.baseRevision !== binding.baseRevision) fail('workspace-base-mismatch');
+        } else {
+          if (
+            workspace.checkpoint.revision !== workspace.baseRevision ||
+            workspace.checkpoint.sequence !== 0
+          )
+            fail('workspace-provisioning-uncertain');
+          const frozen = await this.workspaces!.freeze(caseId(id), workspace.baseRevision);
+          const baseline = await this.workspaces!.readFrozen(frozen, new AbortController().signal);
+          if (
+            offlineSourceDigest({ ...this.options.offlineWorkspace!, baseline }) !==
+            binding.sourceDigest
+          )
+            fail('workspace-initial-source-mismatch');
+          this.records.saveBinding({
+            ...binding,
+            state: 'ready',
+            baseRevision: workspace.baseRevision,
+          });
+        }
+      } catch (error) {
+        this.parkWorkspace(id, error);
+      }
+    });
+  }
+  async recover(id: string) {
+    if (!this.options.offlineWorkspace) return;
+    try {
+      for (const actionId of this.records.sourceIds(id)) {
+        const s = this.records.source(id, actionId);
+        const live = this.ports.actionRecord(id, s.action.id);
+        if (s.state === 'selecting' || s.state === 'selected')
+          this.records.saveSource({
+            action: s.action,
+            kind: s.kind,
+            ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
+            ...(s.workerExecutionFacts ? { workerExecutionFacts: s.workerExecutionFacts } : {}),
+            state: 'interrupted',
+            reason: 'interrupted-source-selection',
+            frozen: s.state === 'selected' ? s.frozen : null,
+          });
+        if (live && !sameAction(s.action, JSON.parse(live))) fail('invalid-action-source');
+        if ((s.state === 'selecting' || s.state === 'selected') && !live)
+          fail('orphan-action-source');
+      }
+      for (const actionId of this.records.sourceIds(id)) {
+        const s = this.records.source(id, actionId);
+        if (s.state !== 'selecting' && s.frozen)
+          await this.workspaces!.readFrozen(s.frozen, new AbortController().signal);
+      }
+    } catch (error) {
+      this.parkWorkspace(id, error);
+    }
+  }
+}

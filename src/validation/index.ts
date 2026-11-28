@@ -18,11 +18,7 @@ export {
   sourceAuthorityValue,
   validateLiveWorkerExecutionFacts,
 } from './worker-facts.ts';
-export {
-  hasFields,
-  offlineSourceDigest,
-  sameAction,
-  validateSourceAction,
-} from './action-source.ts';
+export { hasFields, sameAction, validateSourceAction } from './action-source.ts';
 export { parseCheckExecution } from './check-execution.ts';
-export { ValidationRecords } from './records.ts';
+export { Validation, normalizeValidationOptions } from './validation.ts';
+export type { ValidationOptions, ValidationPorts } from './validation.ts';

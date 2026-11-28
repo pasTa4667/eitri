@@ -4,15 +4,7 @@ import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  WorkspaceStore,
-  workspaceLimits,
-  caseId,
-  repositoryId,
-  requestId,
-  virtualPath,
-  sha256,
-} from './workspace.ts';
+import { workspaceLimits, caseId, requestId, sha256 } from './workspace.ts';
 import type { BaselineFile, BrokerEdit, GitRevision, SavedReceipt } from './workspace.ts';
 import { FrozenBrowserValidator, frozenBrowserRequest } from './frozen-browser.ts';
 import type {
@@ -24,13 +16,13 @@ import type {
 import { NativeCase } from './native.ts';
 import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
 import {
-  ValidationRecords,
+  Validation,
+  normalizeValidationOptions,
   WorkerExecutionScope,
   captureWorkerExecutionAnchor,
   checkpointEvidence,
   consumedAdmissionObservation,
   hasFields,
-  offlineSourceDigest,
   parseCheckExecution,
   sameAction,
   sourceAuthorityValue,
@@ -137,9 +129,7 @@ export class Controller {
   private pollAbort?: AbortController;
   private sequence = 0;
   private allowance: number;
-  private workspaces?: WorkspaceStore;
-  private workspaceQueue: Promise<unknown> = Promise.resolve();
-  private records: ValidationRecords;
+  private validation: Validation;
   private completions = new WeakMap<
     Action,
     Pick<Case, 'epoch' | 'attempt' | 'status' | 'version'>
@@ -149,7 +139,29 @@ export class Controller {
     this.directory = directory;
     this.db = db;
     this.workflow = new WorkflowGate(db);
-    this.records = new ValidationRecords(db, options, (id) => this.get(id));
+    this.validation = new Validation(directory, db, options, {
+      transaction: (work) => this.transaction(work),
+      closing: () => this.closing,
+      hasCases: () => !!this.db.prepare('SELECT id FROM cases LIMIT 1').get(),
+      getCase: (id) => this.get(id),
+      actionRecord: (caseId, actionId) => {
+        const row = this.db
+          .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
+          .get(actionId, caseId);
+        return row ? String(row.value) : undefined;
+      },
+      park: (id, reason) => {
+        const c = this.get(id);
+        if (c.status === 'terminal') {
+          c.warning = reason;
+          c.version++;
+        } else if (c.status === 'paused' || c.status === 'pause-requested') {
+          c.reason = reason;
+          c.version++;
+        } else this.attention(c, reason);
+        this.save(c);
+      },
+    });
     this.options = options;
     let last = 0;
     this.clock = () => {
@@ -164,75 +176,7 @@ export class Controller {
   }
   static async open(options: Options) {
     options = { ...options };
-    if (options.offlineWorkerConsumption !== undefined && options.offlineWorkerConsumption !== true)
-      fail('invalid-offline-worker-consumption');
-    if (
-      options.offlineWorkerConsumption &&
-      (!options.offlineWorkspace ||
-        !options.offlineWorkerJournal ||
-        !options.offlineWorkerAcceptance)
-    )
-      fail('offline-worker-consumption-configuration-required');
-    if (options.offlineWorkerAcceptance !== undefined && options.offlineWorkerAcceptance !== true)
-      fail('invalid-offline-worker-acceptance');
-    if (
-      options.offlineWorkerAcceptance &&
-      (!options.offlineWorkspace || !options.offlineWorkerJournal)
-    )
-      fail('offline-worker-acceptance-configuration-required');
-    if (options.offlineWorkerJournal !== undefined) {
-      const journal = options.offlineWorkerJournal;
-      if (
-        !journal ||
-        typeof journal !== 'object' ||
-        Array.isArray(journal) ||
-        !options.offlineWorkspace ||
-        !hasFields(journal, ['directory', 'ownerId', 'configurationDigest']) ||
-        !text(journal.directory, 4096) ||
-        !uuid(journal.ownerId) ||
-        journal.ownerId !== journal.ownerId.toLowerCase()
-      )
-        fail('invalid-offline-worker-journal');
-      options.offlineWorkerJournal = {
-        directory: resolve(journal.directory),
-        ownerId: journal.ownerId,
-        configurationDigest: sha256(journal.configurationDigest),
-      };
-    }
-    if (options.offlineWorkspace) {
-      const offline = options.offlineWorkspace;
-      const workerScenarioId = offline.workerScenarioId;
-      if (
-        workerScenarioId !== undefined &&
-        workerScenarioId !== 'synthetic-click-v1' &&
-        workerScenarioId !== 'profile-name-v1' &&
-        workerScenarioId !== 'fixture-profile-v1' &&
-        workerScenarioId !== 'fixture-cart-v1'
-      )
-        fail('invalid-offline-worker-scenario');
-      if (workerScenarioId !== undefined && !options.offlineWorkerJournal)
-        fail('offline-worker-scenario-journal-required');
-      if (!Array.isArray(offline.baseline) || offline.baseline.length > workspaceLimits.files)
-        fail('workspace-size-limit');
-      options = {
-        ...options,
-        offlineWorkspace: Object.freeze({
-          workerScenarioId: workerScenarioId ?? 'synthetic-click-v1',
-          repositoryId: repositoryId(offline.repositoryId),
-          regressionDirectory: virtualPath(offline.regressionDirectory),
-          baseline: offline.baseline.map((file) => {
-            if (
-              !file ||
-              !hasFields(file, ['virtualPath', 'bytes']) ||
-              !(file.bytes instanceof Uint8Array) ||
-              file.bytes.byteLength > workspaceLimits.fileBytes
-            )
-              return fail('workspace-file-size-limit');
-            return { virtualPath: virtualPath(file.virtualPath), bytes: Buffer.from(file.bytes) };
-          }),
-        }),
-      };
-    }
+    options = { ...options, ...normalizeValidationOptions(options) };
     const directory = resolve(options.directory);
     if (
       !Number.isSafeInteger(options.capacity ?? 1) ||
@@ -284,7 +228,7 @@ export class Controller {
       if (db.prepare("SELECT value FROM metadata WHERE key='schema'").get()?.value !== '1')
         fail('unsupported-schema');
       controller = new Controller(directory, db, options);
-      await controller.openWorkspaces();
+      await controller.validation.open();
       await controller.openWorkerJournalBinding();
       await controller.recover();
       controller.starting = false;
@@ -295,72 +239,16 @@ export class Controller {
         await Promise.allSettled(
           [...controller.runtimes.values()].map(async (p) => (await p).close()),
         );
-      await Promise.allSettled([controller?.workspaces?.close()]);
+      await Promise.allSettled([controller?.validation.close()]);
       db?.close();
       openDirectories.delete(directory);
       throw error;
     }
   }
-  private async openWorkspaces() {
-    const row = this.db.prepare("SELECT value FROM metadata WHERE key='offline_workspace'").get();
-    const offline = this.options.offlineWorkspace;
-    if (!offline) {
-      if (
-        row ||
-        this.db.prepare('SELECT case_id FROM workspace_bindings LIMIT 1').get() ||
-        this.db.prepare('SELECT action_id FROM action_sources LIMIT 1').get()
-      )
-        fail('offline-workspace-required');
-      return;
-    }
-    this.records.sourceDigest = offlineSourceDigest(offline);
-    if (row) {
-      const saved = JSON.parse(String(row.value));
-      if (
-        !saved ||
-        !hasFields(saved, ['version', 'sourceDigest', 'state']) ||
-        saved.version !== 1 ||
-        saved.sourceDigest !== this.records.sourceDigest ||
-        !['opening', 'ready'].includes(saved.state)
-      )
-        fail('offline-workspace-configuration-mismatch');
-    } else {
-      if (this.db.prepare('SELECT id FROM cases LIMIT 1').get())
-        fail('offline-workspace-migration-required');
-      this.db.prepare('INSERT INTO metadata VALUES (?,?)').run(
-        'offline_workspace',
-        JSON.stringify({
-          version: 1,
-          sourceDigest: this.records.sourceDigest,
-          state: 'opening',
-        }),
-      );
-    }
-    const directory = join(this.directory, 'workspaces');
-    if (!row) await mkdir(directory, { mode: 0o700 });
-    else {
-      for (const name of ['workspace-owner', 'journal.sqlite']) {
-        const stat = await lstat(join(directory, name));
-        if (!stat.isFile() || stat.isSymbolicLink()) fail('offline-workspace-store-missing');
-      }
-    }
-    this.workspaces = await WorkspaceStore.open({
-      directory,
-      regressionDirectory: offline.regressionDirectory,
-      fault: (point, id) => this.options.fault?.(`workspace-${point}`, id),
-    });
-    this.db.prepare("UPDATE metadata SET value=? WHERE key='offline_workspace'").run(
-      JSON.stringify({
-        version: 1,
-        sourceDigest: this.records.sourceDigest,
-        state: 'ready',
-      }),
-    );
-  }
   private async workerInventory(binding: WorkerJournalBinding): Promise<RecoveryInventory> {
     const journal = await FrozenBrowserValidator.open({
       directory: binding.directory,
-      workspace: this.workspaces!,
+      workspace: this.validation.workspaces!,
       mode: 'journal-only',
       expectedIdentity: {
         ownerId: binding.ownerId,
@@ -404,7 +292,7 @@ export class Controller {
     if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
     if (this.closing) fail('controller-closed');
     const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const reading = await this.workspaceSerial(async () => {
+    const reading = await this.validation.serial(async () => {
       for (const scope of this.workerScopes.values()) {
         const inventory = scope.inventory();
         if (inventory) return { inventory };
@@ -414,7 +302,7 @@ export class Controller {
       };
     });
     const inventory = await reading.inventory;
-    const source = this.records.source(id, actionId);
+    const source = this.validation.records.source(id, actionId);
     const intent = source.workerIntent;
     if (!intent) return { state: 'unrecorded' };
     const runs = inventory.runs.filter(
@@ -442,8 +330,8 @@ export class Controller {
   ): undefined {
     this.transaction(() => {
       const original = capture.source;
-      const current = this.records.source(original.action.caseId, original.action.id);
-      const binding = this.records.workerJournalBinding();
+      const current = this.validation.records.source(original.action.caseId, original.action.id);
+      const binding = this.validation.records.workerJournalBinding();
       if (
         !isDeepStrictEqual(binding, capture.binding) ||
         current.state === 'selecting' ||
@@ -460,15 +348,21 @@ export class Controller {
           fail('worker-execution-facts-conflict');
         return;
       }
-      this.records.replaceSource(original.action.id, { ...current, workerExecutionFacts: facts });
+      this.validation.records.replaceSource(original.action.id, {
+        ...current,
+        workerExecutionFacts: facts,
+      });
     });
   }
   inspectWorkerExecutionFacts(id: string, actionId: string): WorkerExecutionFactsObservation {
     if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
     if (this.closing) fail('controller-closed');
-    const source = this.records.source(id, actionId);
+    const source = this.validation.records.source(id, actionId);
     if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    return this.workerExecutionFactsObservation(source, this.records.workerJournalBinding());
+    return this.workerExecutionFactsObservation(
+      source,
+      this.validation.records.workerJournalBinding(),
+    );
   }
   private workerExecutionFactsObservation(
     source: ActionSource,
@@ -514,14 +408,14 @@ export class Controller {
     if (this.closing) fail('controller-closed');
     const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
     const binding = { ...configured };
-    const source = this.records.source(id, actionId);
+    const source = this.validation.records.source(id, actionId);
     if (!source.workerIntent) return { state: 'unrecorded' };
     const intent = structuredClone(source.workerIntent);
     const independentExecutionPins = this.workerExecutionFactsObservation(
       source,
-      this.records.workerJournalBinding(),
+      this.validation.records.workerJournalBinding(),
     );
-    return this.workspaceSerial(async (): Promise<WorkerConsumedHistoryObservation> => {
+    return this.validation.serial(async (): Promise<WorkerConsumedHistoryObservation> => {
       if (this.workerScopes.size !== 0) fail('worker-history-busy');
       const selected = await FrozenBrowserValidator.readHistoricalSelection({
         directory: binding.directory,
@@ -566,90 +460,11 @@ export class Controller {
       });
     });
   }
-  private workspaceSerial<T>(work: () => Promise<T>): Promise<T> {
-    if (this.closing) return Promise.reject(new ControlError('controller-closed'));
-    const next = this.workspaceQueue.then(work);
-    this.workspaceQueue = next.catch(() => {});
-    return next;
-  }
-  private workspaceReady(id: string): boolean {
-    return !this.options.offlineWorkspace || this.records.binding(id).state === 'ready';
-  }
-  private parkWorkspace(id: string, error: unknown) {
-    const reason = error instanceof ControlError ? error.code : 'workspace-recovery-failed';
-    this.transaction(() => {
-      this.records.saveBinding({
-        caseId: id,
-        repositoryId: this.options.offlineWorkspace!.repositoryId,
-        sourceDigest: this.records.sourceDigest!,
-        state: 'uncertain',
-        reason,
-      });
-      const c = this.get(id);
-      if (c.status === 'terminal') {
-        c.warning = reason;
-        c.version++;
-      } else if (c.status === 'paused' || c.status === 'pause-requested') {
-        c.reason = reason;
-        c.version++;
-      } else this.attention(c, reason);
-      this.save(c);
-    });
-  }
-  private async ensureWorkspace(id: string) {
-    if (!this.options.offlineWorkspace) return;
-    await this.workspaceSerial(async () => {
-      try {
-        const binding = this.records.binding(id);
-        if (binding.state === 'uncertain') return;
-        let workspace;
-        if (binding.state === 'planned') {
-          this.records.saveBinding({ ...binding, state: 'provisioning' });
-          this.options.fault?.('after-workspace-provision-intent', id);
-          workspace = await this.workspaces!.provision({
-            caseId: caseId(id),
-            repositoryId: binding.repositoryId,
-            baseline: this.options.offlineWorkspace!.baseline,
-          });
-          this.options.fault?.('after-workspace-provision-effect', id);
-        } else workspace = await this.workspaces!.inspect(caseId(id));
-        if (
-          workspace.caseId !== id ||
-          workspace.repositoryId !== binding.repositoryId ||
-          workspace.state !== 'ready'
-        )
-          return fail('workspace-binding-not-ready');
-        if (binding.state === 'ready') {
-          if (workspace.baseRevision !== binding.baseRevision) fail('workspace-base-mismatch');
-        } else {
-          if (
-            workspace.checkpoint.revision !== workspace.baseRevision ||
-            workspace.checkpoint.sequence !== 0
-          )
-            fail('workspace-provisioning-uncertain');
-          const frozen = await this.workspaces!.freeze(caseId(id), workspace.baseRevision);
-          const baseline = await this.workspaces!.readFrozen(frozen, new AbortController().signal);
-          if (
-            offlineSourceDigest({ ...this.options.offlineWorkspace!, baseline }) !==
-            binding.sourceDigest
-          )
-            fail('workspace-initial-source-mismatch');
-          this.records.saveBinding({
-            ...binding,
-            state: 'ready',
-            baseRevision: workspace.baseRevision,
-          });
-        }
-      } catch (error) {
-        this.parkWorkspace(id, error);
-      }
-    });
-  }
   private captureConsumedCheckAuthority(id: string, supplied: Action, signal: AbortSignal) {
     const action = structuredClone(supplied);
     const capture = () => {
       const { c } = this.checkAllowance(id, action, signal);
-      const source = this.records.source(id, action.id);
+      const source = this.validation.records.source(id, action.id);
       if (
         source.state !== 'selected' ||
         !sameAction(source.action, action) ||
@@ -658,13 +473,13 @@ export class Controller {
         !source.workerExecutionFacts
       )
         return fail('consumed-check-authority-unavailable');
-      const workspace = this.records.binding(id);
+      const workspace = this.validation.records.binding(id);
       const revision =
         source.kind === 'baseline'
           ? (c.base ?? (workspace.state === 'ready' ? workspace.baseRevision : null))
           : c.candidate;
       if (!revision || source.frozen.revision !== revision) fail('consumed-check-revision-changed');
-      const binding = this.records.workerJournalBinding();
+      const binding = this.validation.records.workerJournalBinding();
       const anchor: NativeExecutionAnchor = {
         action,
         kind: source.kind,
@@ -700,40 +515,45 @@ export class Controller {
     signal: AbortSignal,
     live: () => boolean,
   ): Promise<OfflineActionWorkspace> {
-    return this.workspaceSerial(async () => {
+    return this.validation.serial(async () => {
       this.sourceAuthority(id, action, signal, live);
-      if (this.records.hasSource(action.id)) fail('action-source-already-selected');
-      const workspace = await this.workspaces!.inspect(caseId(id)).catch((error) => {
-        this.parkWorkspace(id, error);
+      if (this.validation.records.hasSource(action.id)) fail('action-source-already-selected');
+      const workspace = await this.validation.workspaces!.inspect(caseId(id)).catch((error) => {
+        this.validation.parkWorkspace(id, error);
         throw error;
       });
       this.sourceAuthority(id, action, signal, live);
-      const binding = this.records.binding(id);
+      const binding = this.validation.records.binding(id);
       if (
         binding.state !== 'ready' ||
         workspace.state !== 'ready' ||
         workspace.repositoryId !== binding.repositoryId ||
         workspace.baseRevision !== binding.baseRevision
       ) {
-        this.parkWorkspace(id, new ControlError('workspace-binding-not-ready'));
+        this.validation.parkWorkspace(id, new ControlError('workspace-binding-not-ready'));
         return fail('workspace-binding-not-ready');
       }
-      this.records.saveSource({
+      this.validation.records.saveSource({
         action: { ...action },
         kind,
         state: 'selecting',
         expected: workspace.checkpoint,
       });
       this.options.fault?.('after-source-selection-intent', id);
-      const frozen = await this.workspaces!.freeze(caseId(id), workspace.checkpoint.revision).catch(
-        (error) => {
-          this.parkWorkspace(id, error);
+      const frozen = await this.validation
+        .workspaces!.freeze(caseId(id), workspace.checkpoint.revision)
+        .catch((error) => {
+          this.validation.parkWorkspace(id, error);
           throw error;
-        },
-      );
+        });
       this.options.fault?.('after-source-freeze', id);
       this.sourceAuthority(id, action, signal, live);
-      this.records.saveSource({ action: { ...action }, kind, state: 'selected', frozen });
+      this.validation.records.saveSource({
+        action: { ...action },
+        kind,
+        state: 'selected',
+        frozen,
+      });
       this.options.fault?.('after-source-selection-receipt', id);
       return Object.freeze({
         selection: Object.freeze({ ...frozen }),
@@ -744,7 +564,7 @@ export class Controller {
     });
   }
   private selectedSource(id: string, action: Action, kind: Check['kind']) {
-    const source = this.records.source(id, action.id);
+    const source = this.validation.records.source(id, action.id);
     if (source.state !== 'selected' || source.kind !== kind || !sameAction(source.action, action))
       return fail('action-source-not-selected');
     return source.frozen;
@@ -756,13 +576,16 @@ export class Controller {
     signal: AbortSignal,
     live: () => boolean,
   ): Promise<readonly BaselineFile[]> {
-    return this.workspaceSerial(async () => {
+    return this.validation.serial(async () => {
       this.sourceAuthority(id, action, signal, live);
       let files: readonly BaselineFile[];
       try {
-        files = await this.workspaces!.readFrozen(this.selectedSource(id, action, kind), signal);
+        files = await this.validation.workspaces!.readFrozen(
+          this.selectedSource(id, action, kind),
+          signal,
+        );
       } catch (error) {
-        if (!signal.aborted && !this.closing) this.parkWorkspace(id, error);
+        if (!signal.aborted && !this.closing) this.validation.parkWorkspace(id, error);
         throw error;
       }
       this.sourceAuthority(id, action, signal, live);
@@ -791,54 +614,22 @@ export class Controller {
       bytes: Buffer.from(input.bytes),
       requestId: requestId(randomUUID()),
     };
-    return this.workspaceSerial(async () => {
+    return this.validation.serial(async () => {
       if (this.sourceAuthority(id, action, signal, live).phase !== 'implementation')
         fail('workspace-edit-phase-denied');
       this.selectedSource(id, action, kind);
       let receipt: SavedReceipt;
       try {
-        receipt = await this.workspaces!.edit(caseId(id), expected, copied);
+        receipt = await this.validation.workspaces!.edit(caseId(id), expected, copied);
       } catch (error) {
-        const workspace = await this.workspaces!.inspect(caseId(id)).catch(() => null);
-        if (!workspace || workspace.state !== 'ready') this.parkWorkspace(id, error);
+        const workspace = await this.validation.workspaces!.inspect(caseId(id)).catch(() => null);
+        if (!workspace || workspace.state !== 'ready') this.validation.parkWorkspace(id, error);
         throw error;
       }
       this.options.fault?.('after-source-edit-effect', id);
       this.sourceAuthority(id, action, signal, live);
       return receipt;
     });
-  }
-  private async recoverSources(id: string) {
-    if (!this.options.offlineWorkspace) return;
-    try {
-      for (const actionId of this.records.sourceIds(id)) {
-        const s = this.records.source(id, actionId);
-        const live = this.db
-          .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
-          .get(s.action.id, id);
-        if (s.state === 'selecting' || s.state === 'selected')
-          this.records.saveSource({
-            action: s.action,
-            kind: s.kind,
-            ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
-            ...(s.workerExecutionFacts ? { workerExecutionFacts: s.workerExecutionFacts } : {}),
-            state: 'interrupted',
-            reason: 'interrupted-source-selection',
-            frozen: s.state === 'selected' ? s.frozen : null,
-          });
-        if (live && !sameAction(s.action, JSON.parse(String(live.value))))
-          fail('invalid-action-source');
-        if ((s.state === 'selecting' || s.state === 'selected') && !live)
-          fail('orphan-action-source');
-      }
-      for (const actionId of this.records.sourceIds(id)) {
-        const s = this.records.source(id, actionId);
-        if (s.state !== 'selecting' && s.frozen)
-          await this.workspaces!.readFrozen(s.frozen, new AbortController().signal);
-      }
-    } catch (error) {
-      this.parkWorkspace(id, error);
-    }
   }
   private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -976,13 +767,7 @@ export class Controller {
       simulated: true,
     };
     this.save(c);
-    if (this.options.offlineWorkspace)
-      this.records.saveBinding({
-        caseId: c.id,
-        repositoryId: this.options.offlineWorkspace.repositoryId,
-        sourceDigest: this.records.sourceDigest!,
-        state: 'planned',
-      });
+    this.validation.planWorkspace(c.id);
     this.db
       .prepare(
         'INSERT INTO guards VALUES (?,?) ON CONFLICT(issue_key) DO UPDATE SET owner=excluded.owner',
@@ -1051,7 +836,7 @@ export class Controller {
             if (
               c.status !== 'paused' ||
               c.native !== 'ready' ||
-              !this.workspaceReady(c.id) ||
+              !this.validation.ready(c.id) ||
               c.remainingMs <= 0
             )
               fail('cannot-continue');
@@ -1062,7 +847,7 @@ export class Controller {
             if (
               c.status !== 'needs-attention' ||
               c.native !== 'ready' ||
-              !this.workspaceReady(c.id)
+              !this.validation.ready(c.id)
             )
               fail('cannot-retry');
             c.status = 'queued';
@@ -1200,7 +985,7 @@ export class Controller {
     return this.runtimes.get(id)!;
   }
   private async provision(id: string) {
-    await this.ensureWorkspace(id);
+    await this.validation.provision(id);
     const c = this.get(id);
     if (c.native !== 'provisioning') return;
     this.options.fault?.('before-native-provision', id);
@@ -1239,7 +1024,7 @@ export class Controller {
       if (
         c.status !== 'running' ||
         c.native !== 'ready' ||
-        !this.workspaceReady(id) ||
+        !this.validation.ready(id) ||
         c.remainingMs <= 0
       )
         fail('dispatch-denied');
@@ -1285,7 +1070,7 @@ export class Controller {
       c.epoch !== action.epoch ||
       !['running', 'pause-requested'].includes(c.status) ||
       c.native !== 'ready' ||
-      !this.workspaceReady(id)
+      !this.validation.ready(id)
     )
       return fail('check-dispatch-denied');
     const deadlineAt = actionDeadlineAt(action);
@@ -1405,7 +1190,7 @@ export class Controller {
       const { c, remainingMs } = allowance;
       if (c.status !== 'running') fail('check-dispatch-denied');
       if (this.options.offlineWorkerJournal && (kind === 'baseline' || kind === 'browser')) {
-        const selected = this.records.source(id, action.id);
+        const selected = this.validation.records.source(id, action.id);
         if (selected.state !== 'selected' || selected.workerIntent)
           return fail('invalid-worker-intent');
         const workerRequest = frozenBrowserRequest({
@@ -1415,35 +1200,38 @@ export class Controller {
           role: kind === 'baseline' ? 'baseline' : 'candidate',
           allowanceMs: Math.min(60_000, remainingMs),
         });
-        this.records.saveSource({
+        this.validation.records.saveSource({
           ...selected,
           workerIntent: { request: workerRequest, requestDigest: digest(workerRequest) },
         });
         this.options.fault?.('after-worker-intent', id);
         if (this.options.offlineWorkerAcceptance) {
-          const retained = sourceAuthorityValue(this.records.source(id, action.id));
+          const retained = sourceAuthorityValue(this.validation.records.source(id, action.id));
           const assertCurrentAuthority = (): true => {
             this.sourceAuthority(id, action, signal, () => live);
             if (
-              !isDeepStrictEqual(sourceAuthorityValue(this.records.source(id, action.id)), retained)
+              !isDeepStrictEqual(
+                sourceAuthorityValue(this.validation.records.source(id, action.id)),
+                retained,
+              )
             )
               fail('worker-acceptance-source-changed');
             return true;
           };
           if (this.options.offlineWorkerConsumption) {
             const capture = captureWorkerExecutionAnchor(
-              this.records.source(id, action.id),
-              this.records.workerJournalBinding(),
+              this.validation.records.source(id, action.id),
+              this.validation.records.workerJournalBinding(),
             );
             workerScope = new WorkerExecutionScope(
               workerRequest,
               () =>
-                this.workspaceSerial(async () => {
+                this.validation.serial(async () => {
                   assertCurrentAuthority();
                   const binding = this.options.offlineWorkerJournal!;
                   return FrozenBrowserValidator.open({
                     directory: binding.directory,
-                    workspace: this.workspaces!,
+                    workspace: this.validation.workspaces!,
                     mode: 'consumption-only',
                     expectedIdentity: {
                       ownerId: binding.ownerId,
@@ -1487,12 +1275,12 @@ export class Controller {
               ...source!,
               workerAcceptance: Object.freeze({
                 accept: () =>
-                  this.workspaceSerial(async () => {
+                  this.validation.serial(async () => {
                     assertCurrentAuthority();
                     const binding = this.options.offlineWorkerJournal!;
                     const journal = await FrozenBrowserValidator.open({
                       directory: binding.directory,
-                      workspace: this.workspaces!,
+                      workspace: this.validation.workspaces!,
                       mode: 'acceptance-only',
                       expectedIdentity: {
                         ownerId: binding.ownerId,
@@ -1602,10 +1390,10 @@ export class Controller {
           if (!source || kind !== 'checkpoint' || edits.length !== 1)
             return fail('checkpoint-edit-required');
           const selected = source.selection;
-          const evidence = await this.workspaceSerial(() =>
+          const evidence = await this.validation.serial(() =>
             checkpointEvidence(
-              this.workspaces!,
-              this.records.binding(id).repositoryId,
+              this.validation.workspaces!,
+              this.validation.records.binding(id).repositoryId,
               selected,
               edits[0],
               execution.configuration,
@@ -1645,8 +1433,8 @@ export class Controller {
             })
           )
             fail('consumed-check-consumption-mismatch');
-          const binding = this.records.workerJournalBinding();
-          const acquisition = this.workspaceSerial(async () => {
+          const binding = this.validation.records.workerJournalBinding();
+          const acquisition = this.validation.serial(async () => {
             authority.assertCurrent();
             if (this.workerScopes.size !== 0) fail('worker-history-busy');
             const history = await FrozenBrowserValidator.readConsumedReport({
@@ -1710,7 +1498,7 @@ export class Controller {
       else if (failed && c.status === 'running' && c.epoch === action.epoch)
         this.attention(c, failed === 'sign-in-required' ? failed : `${action.kind}-action-failed`);
       if (current) this.save(c);
-      this.records.finishSource(action, c, uncertain, failed);
+      this.validation.records.finishSource(action, c, uncertain, failed);
       this.db.prepare('DELETE FROM actions WHERE id=?').run(action.id);
       return expired;
     });
@@ -1873,7 +1661,7 @@ export class Controller {
       if (
         c.status !== 'queued' ||
         c.native !== 'ready' ||
-        !this.workspaceReady(c.id) ||
+        !this.validation.ready(c.id) ||
         this.runners.has(c.id)
       )
         continue;
@@ -1898,7 +1686,7 @@ export class Controller {
           this.closing ||
           !this.workflow.running ||
           c.status !== 'queued' ||
-          !this.workspaceReady(id)
+          !this.validation.ready(id)
         )
           fail('run-not-queued');
         if (c.remainingMs <= 0) {
@@ -1986,13 +1774,13 @@ export class Controller {
         c = this.get(c.id);
       }
       if (c.native === 'expired' || c.native === 'missing') {
-        await this.ensureWorkspace(c.id);
-        await this.recoverSources(c.id);
+        await this.validation.provision(c.id);
+        await this.validation.recover(c.id);
         continue;
       }
       try {
         await this.provision(c.id);
-        await this.recoverSources(c.id);
+        await this.validation.recover(c.id);
         c = this.get(c.id);
         const actionRow = this.db.prepare('SELECT value FROM actions WHERE case_id=?').get(c.id);
         this.transaction(() => {
@@ -2288,10 +2076,10 @@ export class Controller {
     );
     await Promise.allSettled(this.runners.values());
     await Promise.allSettled([this.pollRun]);
-    await this.workspaceQueue;
+    await this.validation.drained();
     const workersClosed = await Promise.allSettled(this.workerDrains);
     await Promise.allSettled(this.workerInspections);
-    const workspaceClosed = await Promise.allSettled([this.workspaces?.close()]);
+    const workspaceClosed = await Promise.allSettled([this.validation.close()]);
     this.watchers.clear();
     this.db.close();
     openDirectories.delete(this.directory);
