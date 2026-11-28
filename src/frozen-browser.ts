@@ -7,22 +7,44 @@ import { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
 import { checksum, validateOutput } from './artifacts.ts';
 import { profileNameDefinition } from './profile-name-definition.ts';
-import type { ProfileNameActual } from './profile-name-definition.ts';
-import {
-  applicationVariant,
-  admitApplicationResult,
-} from '../scripts/profile-reconciliation/application.mjs';
-import { digest, fail, uuid } from './domain.ts';
+import { digest, fail } from './domain.ts';
 import { caseId, gitRevision, sha256, virtualPath } from './workspace.ts';
 import { dockerCli } from './containment/browser/index.ts';
 import type { DockerClient, DockerResult } from './containment/browser/index.ts';
+// Transitional (until C5a moves this file into src/containment/browser/): internal modules.
+import { baseId, baseTag, limits } from './containment/browser/limits.ts';
+import {
+  applicationVariant,
+  classify,
+  envSet,
+  isApplication,
+  observations,
+  protocol,
+  scenarioObservations,
+  single,
+  verifyImage,
+} from './containment/browser/observation.ts';
+import type { Manifest } from './containment/browser/observation.ts';
+import { tar } from './containment/browser/tar.ts';
+import {
+  array,
+  containerId,
+  exact,
+  id,
+  imageId,
+  integer,
+  object,
+  parseJson,
+  same,
+  string,
+} from './containment/browser/values.ts';
+import type { Json, ObjectValue } from './containment/browser/values.ts';
 import type { WorkspaceStore, FrozenRevision, CaseId, Sha256 } from './workspace.ts';
 import {
   namespaceChrootPolicy,
   engineCommit as legacyEngineCommit,
   baselineSha256 as legacyBaselineSha256,
 } from '../prototypes/chromium/policy.mjs';
-import { isSandboxStatusVerified } from '../prototypes/chromium/sandbox-status.mjs';
 
 type ActionId = string & { readonly __brand: 'FrozenBrowserActionId' };
 type ControlEpoch = number & { readonly __brand: 'FrozenBrowserControlEpoch' };
@@ -172,9 +194,6 @@ export type FrozenBrowserJournal = Readonly<{
   inventory(): Promise<RecoveryInventory>;
   close(): Promise<void>;
 }>;
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type ObjectValue = { [key: string]: Json };
-type Manifest = { path: string; size: number; sha256: string }[];
 export type FrozenBrowserProvenance = Readonly<{
   requestDigest: string;
   configurationDigest: string;
@@ -256,19 +275,6 @@ export type FrozenBrowserAdmission =
         | 'cancelled'
         | 'uncertain';
     }>;
-const limits = Object.freeze({
-  attempts: 16,
-  context: 40 * 1024 ** 2,
-  contribution: 640 * 1024 ** 2,
-  control: 256 * 1024,
-  stdout: 6 * 1024 ** 2,
-  stderr: 64 * 1024,
-  evidence: 8 * 1024 ** 2,
-  cleanupMs: 10000,
-  journal: 160 * 1024 ** 2,
-});
-const baseTag = 'eitri-chromium-probe:1.64.1-node26.5.0';
-const baseId = 'sha256:57911b2d47725e1d19e25203b82d7c90a3160da1815f78a9c66b42a89dd1ddff';
 const reviewedPolicies = [
   {
     version: '29.4.0',
@@ -309,8 +315,6 @@ const applicationDependencies = Object.freeze({
   tag: 'eitri-application-dependencies:v1',
   id: 'sha256:cde9827f782cbcd81a74ccefa4c5fef521546724c83ca7da2da8dcdc5c408a5f',
 });
-const isApplication = (request: FrozenBrowserRequest) =>
-  request.scenarioId === 'fixture-profile-v1' || request.scenarioId === 'fixture-cart-v1';
 const entrypoint = ['/usr/local/bin/node', '/opt/eitri/frozen-browser/watchdog.mjs'];
 const labelOwner = 'eitri.frozen-browser.owner';
 const labelRun = 'eitri.frozen-browser.run';
@@ -415,50 +419,6 @@ async function guardJournalFiles(
   }
 }
 
-const same = (a: unknown, b: unknown) => digest(a) === digest(b);
-function object(value: unknown): ObjectValue {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return fail('invalid-frozen-browser-record');
-  return value as ObjectValue;
-}
-function exact(value: unknown, keys: string[]): ObjectValue {
-  const r = object(value);
-  if (!same(Object.keys(r).sort(), [...keys].sort())) fail('invalid-frozen-browser-fields');
-  return r;
-}
-function string(value: unknown, max = 1024): string {
-  if (typeof value !== 'string' || !value.isWellFormed() || Buffer.byteLength(value) > max)
-    return fail('invalid-frozen-browser-string');
-  return value;
-}
-function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)
-    return fail('invalid-frozen-browser-number');
-  return value;
-}
-function array(value: unknown, max: number): Json[] {
-  if (!Array.isArray(value) || value.length > max) return fail('invalid-frozen-browser-array');
-  return value;
-}
-function id(value: unknown): string {
-  if (!uuid(value) || value !== value.toLowerCase()) return fail('invalid-frozen-browser-id');
-  return value;
-}
-function imageId(value: unknown): string {
-  const s = string(value, 71);
-  if (!/^sha256:[a-f0-9]{64}$/.test(s)) fail('invalid-image-id');
-  return s;
-}
-function containerId(value: unknown): string {
-  const s = string(value, 64);
-  if (!/^[a-f0-9]{64}$/.test(s)) fail('invalid-container-id');
-  return s;
-}
-function parseJson(bytes: Buffer | string): unknown {
-  return JSON.parse(
-    typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-  );
-}
 export function frozenBrowserRequest(value: unknown): FrozenBrowserRequest {
   const r = exact(value, ['frozen', 'action', 'scenarioId', 'role', 'allowanceMs']);
   const f = exact(r.frozen, ['caseId', 'revision', 'manifestDigest']);
@@ -1318,485 +1278,6 @@ function requireCurrentAuthority(assertCurrentAuthority: () => true): void {
   if (result === true) return;
   if (types.isPromise(result)) void Promise.prototype.then.call(result, undefined, () => {});
   fail('worker-authority-denied');
-}
-
-function tar(files: { path: string; bytes: Buffer; directory?: boolean }[]): Buffer {
-  const chunks: Buffer[] = [];
-  let total = 1024;
-  const append = (bytes: Buffer) => {
-    total += bytes.length;
-    if (total > limits.context) fail('copy-context-limit');
-    chunks.push(bytes);
-  };
-  const header = (name: string, size: number, mode: number, type: string) => {
-    const b = Buffer.alloc(512);
-    b.write(name, 0, 100, 'utf8');
-    const octal = (n: number, offset: number, width: number) =>
-      b.write(`${n.toString(8).padStart(width - 1, '0')}\0`, offset, width, 'ascii');
-    octal(mode, 100, 8);
-    octal(1001, 108, 8);
-    octal(1001, 116, 8);
-    octal(size, 124, 12);
-    octal(0, 136, 12);
-    b.fill(32, 148, 156);
-    b.write(type, 156);
-    b.write('ustar\0', 257);
-    b.write('00', 263);
-    const sum = b.reduce((n, byte) => n + byte, 0);
-    b.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
-    return b;
-  };
-  for (const [index, file] of files.entries()) {
-    const path = file.directory ? `${file.path}/` : file.path;
-    const extended = Buffer.byteLength(path) > 100 || !/^[\x20-\x7e]+$/.test(path);
-    if (extended) {
-      let line = ` path=${path}\n`;
-      let length = Buffer.byteLength(line) + 1;
-      while (length !== Buffer.byteLength(line) + String(length).length)
-        length = Buffer.byteLength(line) + String(length).length;
-      line = `${length}${line}`;
-      const pax = Buffer.from(line);
-      append(header(`pax-${index}`, pax.length, 0o444, 'x'));
-      append(pax);
-      append(Buffer.alloc((512 - (pax.length % 512)) % 512));
-    }
-    append(
-      header(
-        extended ? `entry-${index}` : path,
-        file.bytes.length,
-        file.directory ? 0o555 : 0o444,
-        file.directory ? '5' : '0',
-      ),
-    );
-    append(file.bytes);
-    append(Buffer.alloc((512 - (file.bytes.length % 512)) % 512));
-  }
-  chunks.push(Buffer.alloc(1024));
-  return Buffer.concat(chunks, total);
-}
-function envSet(value: unknown): string[] {
-  const bindings = array(value, 64).map((v) => string(v, 4096));
-  const keys = bindings.map((v) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(v)) fail('invalid-environment');
-    return v.slice(0, v.indexOf('='));
-  });
-  if (new Set(keys).size !== keys.length) fail('duplicate-environment');
-  return bindings.sort();
-}
-function single(value: unknown): ObjectValue {
-  const rows = array(value, 1);
-  if (rows.length !== 1) return fail('invalid-docker-inspection');
-  return object(rows[0]);
-}
-function verifyImage(value: unknown, base = false): ObjectValue {
-  const image = object(value);
-  imageId(image.Id);
-  if (base && image.Id !== baseId) fail('base-image-changed');
-  if (image.Architecture !== 'arm64' || image.Os !== 'linux') fail('image-platform');
-  const config = object(image.Config),
-    root = object(image.RootFS);
-  if (
-    (config.OnBuild !== null && config.OnBuild !== undefined && array(config.OnBuild, 0).length) ||
-    root.Type !== 'layers' ||
-    !array(root.Layers, 256).length
-  )
-    fail('image-ancestry');
-  for (const layer of array(root.Layers, 256)) imageId(layer);
-  envSet(config.Env);
-  if (config.Healthcheck || config.Volumes || config.ExposedPorts || config.Shell)
-    fail('image-executable-configuration');
-  if (
-    envSet(config.Env).some((v) =>
-      /^(NODE_OPTIONS|NODE_PATH|NODE_INSPECT_RESUME_ON_START|LD_PRELOAD|LD_LIBRARY_PATH|DEBUG)=/.test(
-        v,
-      ),
-    )
-  )
-    fail('image-environment');
-  return image;
-}
-function verifyWitness(value: unknown, initial: string): ObjectValue {
-  const r = exact(value, [
-    'pid',
-    'startTicks',
-    'ppid',
-    'state',
-    'uid',
-    'capEff',
-    'capPrm',
-    'capBnd',
-    'nnp',
-    'seccomp',
-    'nspid',
-    'userNamespace',
-    'uidMap',
-    'gidMap',
-  ]);
-  const pid = string(r.pid, 10),
-    ns = string(r.userNamespace, 64);
-  if (
-    !/^[1-9]\d*$/.test(pid) ||
-    !/^[1-9]\d{0,19}$/.test(string(r.startTicks, 20)) ||
-    !/^(0|[1-9]\d*)$/.test(string(r.ppid, 10)) ||
-    !['live', 'zombie'].includes(string(r.state, 6)) ||
-    !/^user:\[[1-9]\d*\]$/.test(ns) ||
-    !same(r.uid, [1001, 1001, 1001, 1001]) ||
-    r.nnp !== '1' ||
-    r.seccomp !== '2'
-  )
-    fail('process-security');
-  for (const cap of [r.capEff, r.capPrm, r.capBnd])
-    if (!/^[0-9a-f]{16}$/.test(string(cap, 16))) fail('process-capability');
-  for (const map of [r.uidMap, r.gidMap]) {
-    const text = string(map, 256);
-    if (!/^[0-9 \t\n]+$/.test(text) || !text.trim()) fail('namespace-map');
-  }
-  const nspid = string(r.nspid, 64);
-  if (!/^[1-9]\d*(?:[ \t]+[1-9]\d*)*$/.test(nspid) || nspid.split(/[ \t]+/)[0] !== pid)
-    fail('namespace-pid');
-  if (ns === initial) {
-    if ([r.capEff, r.capPrm, r.capBnd].some((c) => c !== '0000000000000000'))
-      fail('initial-capability');
-  } else {
-    if (
-      ![r.uidMap, r.gidMap].every((m) => /^1001[ \t]+1001[ \t]+1$/.test(string(m).trim())) ||
-      !/^[1-9]\d*(?:[ \t]+[1-9]\d*)+$/.test(nspid)
-    )
-      fail('nested-namespace');
-    if (!['0000000000000000', '000001ffffffffff'].includes(string(r.capBnd)))
-      fail('process-bounding-capability');
-  }
-  return r;
-}
-function verifyCensus(r: ObjectValue) {
-  const initial = string(object(r.outer).userNamespace, 64);
-  const outer = verifyWitness(r.outer, initial),
-    watchdog = verifyWitness(r.watchdog, initial);
-  if (
-    watchdog.pid !== '1' ||
-    watchdog.ppid !== '0' ||
-    watchdog.userNamespace !== initial ||
-    outer.pid === '1' ||
-    outer.state !== 'live' ||
-    watchdog.state !== 'live'
-  )
-    fail('outer-identity');
-  const processes = array(r.processes, 256).map((p) => verifyWitness(p, initial));
-  const byPid = new Map<string, ObjectValue>();
-  for (const p of processes) {
-    const pid = string(p.pid);
-    if (byPid.has(pid)) fail('duplicate-process-witness');
-    byPid.set(pid, p);
-  }
-  if (!same(byPid.get(string(outer.pid)), outer) || !same(byPid.get('1'), watchdog))
-    fail('missing-outer');
-  for (const p of processes) {
-    const seen = new Set<string>();
-    let current = p;
-    while (current.pid !== '1') {
-      const pid = string(current.pid);
-      if (seen.has(pid)) fail('process-ancestry-cycle');
-      seen.add(pid);
-      const parent = byPid.get(string(current.ppid));
-      if (!parent || BigInt(string(parent.startTicks)) > BigInt(string(current.startTicks)))
-        return fail('process-parent');
-      current = parent;
-    }
-  }
-  const labels = array(r.labels, 256).map((raw) => {
-    const label = exact(raw, ['pid', 'startTicks', 'role']);
-    const p = byPid.get(string(label.pid, 10));
-    if (
-      !p ||
-      p.startTicks !== label.startTicks ||
-      p.state !== 'live' ||
-      !['browser', 'renderer'].includes(string(label.role, 8)) ||
-      p.pid === outer.pid ||
-      p.pid === '1'
-    )
-      return fail('invalid-cdp-label');
-    return { p, role: label.role };
-  });
-  if (new Set(labels.map((l) => l.p.pid)).size !== labels.length) fail('duplicate-cdp-label');
-  const browsers = labels.filter((l) => l.role === 'browser');
-  const renderers = labels.filter((l) => l.role === 'renderer').map((l) => l.p);
-  if (browsers.length !== 1 || !renderers.length) fail('missing-browser-witnesses');
-  const browser = browsers[0]!.p;
-  if (browser.ppid !== outer.pid || browser.userNamespace !== initial) fail('browser-identity');
-  for (const renderer of renderers) {
-    if (
-      renderer.userNamespace === initial ||
-      renderer.capEff !== '0000000000000000' ||
-      renderer.capPrm !== '0000000000000000'
-    )
-      fail('renderer-security');
-    let current = renderer;
-    while (current.pid !== browser.pid) {
-      if (current.pid === '1') fail('renderer-ancestry');
-      current = byPid.get(string(current.ppid))!;
-    }
-  }
-  for (const p of processes) {
-    if (p.capEff === '0000000000000000' && p.capPrm === '0000000000000000') continue;
-    if (
-      p.userNamespace === initial ||
-      p.state !== 'live' ||
-      p.capEff !== '0000000000200000' ||
-      p.capPrm !== '0000000000200000' ||
-      labels.some((l) => l.p === p) ||
-      !renderers.some((child) => child.ppid === p.pid && child.userNamespace === p.userNamespace)
-    )
-      fail('unwitnessed-renderer-parent-capability');
-  }
-}
-function observations(
-  value: unknown,
-  manifest: Manifest,
-  assets: Assets,
-  request: FrozenBrowserRequest,
-): ObjectValue {
-  const r = exact(value, [
-    'runtime',
-    'driverSha256',
-    'watchdogSha256',
-    'scenarioSha256',
-    'outer',
-    'watchdog',
-    'processes',
-    'labels',
-    'sandboxText',
-    'budgets',
-    'restrictions',
-    'manifest',
-    'stage',
-    ...(isApplication(request)
-      ? ['scenarioId', 'application']
-      : request.scenarioId === 'profile-name-v1'
-        ? ['scenarioId', 'profile']
-        : ['literal']),
-    'events',
-    'canaryAfter',
-  ]);
-  if (
-    !same(r.runtime, { node: 'v26.5.0', arch: 'arm64', uid: 1001 }) ||
-    r.driverSha256 !== checksum(assets.driver) ||
-    r.watchdogSha256 !== checksum(assets.watchdog) ||
-    r.scenarioSha256 !== checksum(assets.scenario) ||
-    !same(r.manifest, manifest)
-  )
-    fail('worker-provenance');
-  verifyCensus(r);
-  if (!isSandboxStatusVerified(string(r.sandboxText, 16384))) fail('sandbox-status');
-  const b = exact(r.budgets, ['memory.max', 'memory.swap.max', 'pids.max', 'cpu.max']);
-  const cpu = string(b['cpu.max'], 128).split(/\s+/);
-  if (
-    b['memory.max'] !== '4294967296' ||
-    b['memory.swap.max'] !== '0' ||
-    b['pids.max'] !== '256' ||
-    cpu.length !== 2 ||
-    !cpu.every((n) => /^[1-9]\d*$/.test(n)) ||
-    Number(cpu[0]) / Number(cpu[1]) !== 2
-  )
-    fail('runtime-budgets');
-  const restrictions = exact(r.restrictions, [
-    'root',
-    'snapshot',
-    'socket',
-    'hostPath',
-    'canary',
-    'egress',
-  ]);
-  if (
-    restrictions.root !== 'EROFS' ||
-    !['EROFS', 'EACCES'].includes(string(restrictions.snapshot)) ||
-    restrictions.socket !== 'ENOENT' ||
-    restrictions.hostPath !== 'ENOENT' ||
-    restrictions.canary !== 'ENOENT' ||
-    !['ENETUNREACH', 'EHOSTUNREACH', 'EACCES', 'EPERM'].includes(string(restrictions.egress)) ||
-    r.canaryAfter !== 'ENOENT'
-  )
-    fail('runtime-restrictions');
-  scenarioObservations(r, request, manifest);
-  return r;
-}
-const profileDefinitionSha256 = checksum(Buffer.from(JSON.stringify(profileNameDefinition)));
-function profileActuals(value: unknown): ProfileNameActual[] {
-  const values = array(value, profileNameDefinition.cases.length);
-  return values.map((value, index) => {
-    const r = object(value);
-    if (r.caseId !== profileNameDefinition.cases[index].id) fail('profile-case-order');
-    if (r.kind === 'returned') {
-      exact(r, ['caseId', 'kind', 'value']);
-      return {
-        caseId: profileNameDefinition.cases[index].id,
-        kind: r.kind,
-        value: string(r.value, 4096),
-      };
-    }
-    exact(r, ['caseId', 'kind']);
-    if (r.kind !== 'threw' && r.kind !== 'invalid-return') return fail('profile-actual');
-    return { caseId: profileNameDefinition.cases[index].id, kind: r.kind };
-  });
-}
-function reviewedProfileHelper(manifest: Json): boolean {
-  const source = profileNameDefinition.reviewedCapture.source;
-  return array(manifest, 1024).some((entry) =>
-    same(entry, {
-      path: source.virtualPath,
-      size: source.size,
-      sha256: source.sha256,
-    }),
-  );
-}
-function scenarioObservations(r: ObjectValue, request: FrozenBrowserRequest, manifest: Manifest) {
-  if (!['startup-failed', 'action-failed', 'complete'].includes(string(r.stage)))
-    fail('scenario-stage');
-  if (isApplication(request)) {
-    if (
-      r.stage !== 'complete' ||
-      r.scenarioId !== request.scenarioId ||
-      Object.hasOwn(r, 'literal') ||
-      Object.hasOwn(r, 'profile')
-    )
-      fail('application-scenario');
-    admitApplicationResult(request.scenarioId, manifest, r.application);
-  } else if (request.scenarioId === 'profile-name-v1') {
-    if (Object.hasOwn(r, 'literal') || r.scenarioId !== request.scenarioId)
-      fail('profile-scenario');
-    const p = exact(r.profile, ['definitionSha256', 'actuals', 'diagnostic']);
-    if (p.definitionSha256 !== profileDefinitionSha256) fail('profile-definition');
-    const actuals = profileActuals(p.actuals);
-    if (r.stage === 'complete') {
-      if (actuals.length !== profileNameDefinition.cases.length) fail('profile-incomplete');
-      if (!manifest.some((entry) => entry.path === profileNameDefinition.helper))
-        fail('profile-helper');
-    }
-    if (p.diagnostic !== null) {
-      exact(p.diagnostic, ['caseId', 'nativeTypeError', 'name', 'message', 'firstFrame']);
-      if (
-        !reviewedProfileHelper(r.manifest) ||
-        actuals[0]?.kind !== 'threw' ||
-        !same(p.diagnostic, profileNameDefinition.diagnostic)
-      )
-        fail('profile-diagnostic');
-    }
-  } else {
-    if (
-      Object.hasOwn(r, 'profile') ||
-      Object.hasOwn(r, 'scenarioId') ||
-      (r.stage === 'complete' ? typeof r.literal !== 'string' : r.literal !== null)
-    )
-      fail('scenario-stage');
-    if (r.literal !== null) string(r.literal, 1024);
-  }
-  let eventBytes = 0;
-  for (const value of array(r.events, 32)) {
-    const event = exact(value, ['kind', 'text']);
-    if (!['console', 'console-error', 'page-error'].includes(string(event.kind)))
-      fail('invalid-page-event');
-    eventBytes += Buffer.byteLength(string(event.text, 1024));
-  }
-  if (eventBytes > 8192) fail('page-event-overflow');
-}
-function protocol(bytes: Buffer, intent: Intent, manifest: Manifest, assets: Assets) {
-  if (bytes.length > limits.stdout) fail('wire-overflow');
-  const lines = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split('\n');
-  if (
-    lines.length !== 4 ||
-    lines[3] !== '' ||
-    Buffer.byteLength(lines[0]) > limits.control ||
-    Buffer.byteLength(lines[2]) > limits.control
-  )
-    fail('invalid-wire-framing');
-  const frame = (line: string, kind: string) => {
-    const parsed = parseJson(line);
-    if (JSON.stringify(parsed) !== line) fail('noncanonical-wire-record');
-    const r = exact(parsed, ['version', 'kind', 'nonce', 'requestDigest', 'data']);
-    if (
-      r.version !== 1 ||
-      r.kind !== kind ||
-      r.nonce !== intent.nonce ||
-      r.requestDigest !== intent.requestDigest
-    )
-      fail('invalid-wire-binding');
-    return r.data;
-  };
-  const observed = observations(frame(lines[0], 'observations'), manifest, assets, intent.request);
-  const p = exact(frame(lines[1], 'png'), ['mime', 'base64']);
-  const end = exact(frame(lines[2], 'end'), ['observationsSha256', 'pngSha256']);
-  const base64 = string(p.base64, Math.ceil((4 * 1024 ** 2) / 3) * 4);
-  if (p.mime !== 'image/png') fail('invalid-png-mime');
-  const png = validateOutput({
-    label: 'Browser screenshot',
-    mime: 'image/png',
-    bytes: Buffer.from(base64, 'base64'),
-  });
-  if (
-    png.toString('base64') !== base64 ||
-    end.pngSha256 !== checksum(png) ||
-    end.observationsSha256 !== checksum(Buffer.from(lines[0]))
-  )
-    fail('wire-integrity');
-  return {
-    observed,
-    png: { mime: 'image/png' as const, size: png.length, sha256: checksum(png), base64 },
-  };
-}
-function classify(request: FrozenBrowserRequest, observed: ObjectValue): FrozenBrowserOutcome {
-  if (
-    observed.stage !== 'complete' ||
-    array(observed.events, 32).some((e) => object(e).kind !== 'console')
-  )
-    return { kind: 'unrelated-failure' };
-  if (isApplication(request)) {
-    const { red } = admitApplicationResult(
-      request.scenarioId,
-      observed.manifest,
-      observed.application,
-    );
-    return {
-      kind:
-        request.role === 'baseline'
-          ? red
-            ? 'baseline-reproduced'
-            : 'baseline-not-reproduced'
-          : red
-            ? 'candidate-failed'
-            : 'candidate-passed',
-    };
-  }
-  if (request.scenarioId === 'profile-name-v1') {
-    const p = object(observed.profile);
-    const actuals = profileActuals(p.actuals);
-    if (request.role === 'baseline')
-      return {
-        kind: !reviewedProfileHelper(observed.manifest)
-          ? 'unrelated-failure'
-          : same(p.diagnostic, profileNameDefinition.diagnostic)
-            ? 'baseline-reproduced'
-            : 'baseline-not-reproduced',
-      };
-    return {
-      kind: actuals.every(
-        (actual, index) =>
-          actual.kind === 'returned' &&
-          actual.value === profileNameDefinition.cases[index].expected,
-      )
-        ? 'candidate-passed'
-        : 'candidate-failed',
-    };
-  }
-  if (observed.literal !== 'A' && observed.literal !== 'B') return { kind: 'unrelated-failure' };
-  return {
-    kind:
-      request.role === 'baseline'
-        ? observed.literal === 'A'
-          ? 'baseline-reproduced'
-          : 'baseline-not-reproduced'
-        : observed.literal === 'B'
-          ? 'candidate-passed'
-          : 'candidate-failed',
-  };
 }
 
 const metaSchema =

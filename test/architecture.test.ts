@@ -7,19 +7,24 @@ import { posix } from 'node:path';
 // Seams that are enforced: code outside each module reaches it only through its index.ts.
 // Each module's own tests may also use internals (internal seams), nothing else may.
 const modules = [
-  { source: 'src/validation', tests: 'test/validation' },
-  { source: 'src/budget', tests: 'test/budget' },
-  { source: 'src/containment/browser', tests: 'test/containment' },
+  { source: 'src/validation', tests: 'test/validation', transitional: [] },
+  { source: 'src/budget', tests: 'test/budget', transitional: [] },
+  // src/frozen-browser.ts is the validator itself, extracted piece by piece until C5a moves it in.
+  {
+    source: 'src/containment/browser',
+    tests: 'test/containment',
+    transitional: ['src/frozen-browser.ts'],
+  },
 ];
 
 // Trusted policy that src/ still reads from prototypes/ and scripts/. Shrink it; never grow it.
 const outsideReferences = [
+  'src/containment/browser/observation.ts -> prototypes/chromium/sandbox-status.mjs',
+  'src/containment/browser/observation.ts -> scripts/profile-reconciliation/application.mjs',
   'src/fixture-profile-name.ts -> scripts/profile-reconciliation/installed-inputs.json',
   'src/frozen-browser.ts -> prototypes/chromium/policy.mjs',
-  'src/frozen-browser.ts -> prototypes/chromium/sandbox-status.mjs',
   'src/frozen-browser.ts -> prototypes/chromium/seccomp/docker-29.4.0.json',
   'src/frozen-browser.ts -> scripts/profile-reconciliation/',
-  'src/frozen-browser.ts -> scripts/profile-reconciliation/application.mjs',
   'src/frozen-browser.ts -> scripts/profile-reconciliation/seccomp/docker-29.8.2.json',
   'src/generated-candidate-policy.ts -> scripts/profile-reconciliation/installed-inputs.json',
 ];
@@ -52,6 +57,7 @@ test('modules are reached only through their index.ts', async () => {
             within(resolved, module.source) &&
             !within(file, module.source) &&
             !within(file, module.tests) &&
+            !module.transitional.includes(file) &&
             resolved !== `${module.source}/index.ts`
           )
             violations.push(`${file} -> ${resolved}`);

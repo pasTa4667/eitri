@@ -378,13 +378,14 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - Add table-driven tests that feed frames and inspection JSON in and assert outcomes and failure codes. Reuse the transcript's frame builder.
 
 **Acceptance criteria:**
-- [ ] The observation module has no I/O imports (`fs`, `child_process`, `sqlite`).
-- [ ] New pure tests cover the main failure modes: nonce mismatch, trailing/duplicate frames, overflow, bad PNG/MIME, census overflow, forged console end, unknown namespace, and the scenario outcomes `baseline-reproduced` and `candidate-passed`.
-- [ ] `frozen-browser.ts` shrinks by roughly 500 lines, and existing suites pass unmodified.
+- [x] The observation module has no I/O imports (`fs`, `child_process`, `sqlite`). It imports `checksum`/`validateOutput` from `artifacts.ts`, whose other exports do file I/O; the observation code itself does none.
+- [x] New pure tests cover the main failure modes: nonce mismatch, trailing/duplicate frames, overflow, bad PNG/MIME, census overflow, forged console end, unknown namespace, and the scenario outcomes `baseline-reproduced` and `candidate-passed`.
+- [x] `frozen-browser.ts` shrinks by roughly 500 lines, and existing suites pass unmodified (3,660 → 3,100).
 
 **Verification:**
-- [ ] Focused: `node --test test/containment/browser/observation.test.ts test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/containment/browser/observation.test.ts test/frozen-browser*.test.ts`
+- [x] `npm run verify` is green (2,606 tests, all pass).
+- Done: the shared bounded JSON parsers moved to `values.ts` and the run limits and pinned base image to `limits.ts` (both used by the validator and the journal as well). `observation.ts` re-exports `applicationVariant`, so the application scenario policy import moved there and the `src/` → `scripts/`/`prototypes/` allowlist stays the same size. `src/frozen-browser.ts` imports these internals through a transitional exception in the architecture test, removed in C5a when the file moves into the folder. The transcript's frame builder is exported as `workerWire` for the pure tests.
 
 **Dependencies:** C1b
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/observation.ts` (new), `src/containment/browser/tar.ts` (new), `test/containment/browser/observation.test.ts` (new)

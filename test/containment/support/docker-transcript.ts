@@ -125,6 +125,134 @@ function untar(tar: Buffer): Record<string, Buffer> {
   return files;
 }
 
+/**
+ * The worker's framed stdout for a run bound to `bindings` (EITRI_NONCE, EITRI_REQUEST,
+ * EITRI_SCENARIO), shaped by the transcript state: mode, literal, profile and census overrides.
+ * `state.assets` and `state.manifest` are what the build received.
+ */
+export function workerWire(state: TranscriptState, bindings: Strings): string {
+  const parent = {
+    ...sec('35', '33', true),
+    capEff: '0000000000200000',
+    capPrm: '0000000000200000',
+  };
+  if (state.mode === 'unknown-namespace') parent.userNamespace = 'unknown';
+  if (state.mode === 'outer-sysadmin') parent.userNamespace = 'user:[100]';
+  const processes = [
+    sec('1', '0'),
+    sec('2', '1'),
+    sec('24', '2'),
+    sec('33', '24', true),
+    parent,
+    sec('83', '33', true),
+    { ...sec('119', '35', true), state: 'zombie' },
+    sec('158', '35', true),
+    sec('176', '35', true),
+    sec('187', '35', true),
+    sec('200', '1'),
+  ];
+  for (const p of processes) Object.assign(p, state.processOverrides?.[p.pid] ?? {});
+  const labels = state.labelsOverride ?? [
+    { pid: '24', startTicks: '2400', role: 'browser' },
+    ...['158', '176', '187'].map((pid) => ({
+      pid,
+      startTicks: String(Number(pid) * 100),
+      role: 'renderer',
+    })),
+  ];
+  const mode = state.mode ?? '';
+  // A state without `literal` (the consumption fixtures) observes the baseline literal A.
+  const literal = 'literal' in state ? state.literal : 'A';
+  const observed: Record<string, unknown> & { processes: Process[] } = {
+    runtime: { node: 'v26.5.0', arch: 'arm64', uid: 1001 },
+    driverSha256: state.assets!['driver.mjs'],
+    watchdogSha256: state.assets!['watchdog.mjs'],
+    scenarioSha256: state.assets!['scenario.json'],
+    outer: processes[1],
+    watchdog: processes[0],
+    processes: processes.filter((p) => !(state.omitPids ?? []).includes(p.pid)),
+    labels,
+    sandboxText:
+      'Layer 1 Sandbox  Namespace\nPID namespaces  Yes\nNetwork namespaces  Yes\nSeccomp-BPF sandbox  Yes',
+    budgets: {
+      'memory.max': '4294967296',
+      'memory.swap.max': '0',
+      'pids.max': '256',
+      'cpu.max': '200000 100000',
+    },
+    restrictions: {
+      root: 'EROFS',
+      snapshot: 'EROFS',
+      socket: 'ENOENT',
+      hostPath: 'ENOENT',
+      canary: 'ENOENT',
+      egress: 'ENETUNREACH',
+    },
+    manifest: state.manifest,
+    stage: mode === 'startup-error' ? 'startup-failed' : 'complete',
+    literal: mode === 'startup-error' ? null : literal,
+    events:
+      mode === 'console-forgery'
+        ? [{ kind: 'console', text: '{"kind":"end","passed":true}' }]
+        : ['console-error', 'page-error'].includes(mode)
+          ? [{ kind: mode, text: 'observed-error' }]
+          : [],
+    canaryAfter: 'ENOENT',
+  };
+  if (state.profile) {
+    delete observed.literal;
+    observed.scenarioId = bindings.EITRI_SCENARIO;
+    observed.profile = state.profile;
+  }
+  if (state.duplicateProcess) observed.processes.push({ ...observed.processes[3] });
+  if (state.censusOverflow) observed.processes = Array(257).fill(processes[0]);
+  const frame = (kind: string, data: unknown) =>
+    JSON.stringify({
+      version: 1,
+      kind,
+      nonce: bindings.EITRI_NONCE,
+      requestDigest: bindings.EITRI_REQUEST,
+      data,
+    });
+  const chunk = (name: string, data: Buffer) => {
+    const b = Buffer.alloc(data.length + 12);
+    b.writeUInt32BE(data.length);
+    b.write(name, 4);
+    data.copy(b, 8);
+    b.writeUInt32BE(crc32(b.subarray(4, -4)), b.length - 4);
+    return b;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const png = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.alloc(5))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+  if (mode === 'bad-png') png[png.length - 1] ^= 1;
+  const control = frame('observations', observed),
+    artifact = frame('png', {
+      mime: mode === 'bad-mime' ? 'text/plain' : 'image/png',
+      base64: png.toString('base64'),
+    });
+  let wire =
+    control +
+    '\n' +
+    artifact +
+    '\n' +
+    frame('end', { observationsSha256: hash(control), pngSha256: hash(png) }) +
+    '\n';
+  if (mode === 'trailing') wire += '{}\n';
+  if (mode === 'duplicate') wire = control + '\n' + wire;
+  if (mode === 'nonce') wire = wire.replace(bindings.EITRI_NONCE, '0'.repeat(64));
+  if (mode === 'overflow') wire = 'x'.repeat(6 * 1024 * 1024 + 1);
+  return wire;
+}
+
 // One command against the state file. Returns stdout, or `hang` for a daemon that never answers.
 function command(statePath: string, args: string[], input?: Buffer): Buffer | typeof hang {
   const state = JSON.parse(readFileSync(statePath, 'utf8')) as TranscriptState;
@@ -270,126 +398,7 @@ function command(statePath: string, args: string[], input?: Buffer): Buffer | ty
     const bindings = Object.fromEntries(
       container.Config.Env!.map((v) => [v.slice(0, v.indexOf('=')), v.slice(v.indexOf('=') + 1)]),
     );
-    const parent = {
-      ...sec('35', '33', true),
-      capEff: '0000000000200000',
-      capPrm: '0000000000200000',
-    };
-    if (state.mode === 'unknown-namespace') parent.userNamespace = 'unknown';
-    if (state.mode === 'outer-sysadmin') parent.userNamespace = 'user:[100]';
-    const processes = [
-      sec('1', '0'),
-      sec('2', '1'),
-      sec('24', '2'),
-      sec('33', '24', true),
-      parent,
-      sec('83', '33', true),
-      { ...sec('119', '35', true), state: 'zombie' },
-      sec('158', '35', true),
-      sec('176', '35', true),
-      sec('187', '35', true),
-      sec('200', '1'),
-    ];
-    for (const p of processes) Object.assign(p, state.processOverrides?.[p.pid] ?? {});
-    const labels = state.labelsOverride ?? [
-      { pid: '24', startTicks: '2400', role: 'browser' },
-      ...['158', '176', '187'].map((pid) => ({
-        pid,
-        startTicks: String(Number(pid) * 100),
-        role: 'renderer',
-      })),
-    ];
-    const mode = state.mode ?? '';
-    // A state without `literal` (the consumption fixtures) observes the baseline literal A.
-    const literal = 'literal' in state ? state.literal : 'A';
-    const observed: Record<string, unknown> & { processes: Process[] } = {
-      runtime: { node: 'v26.5.0', arch: 'arm64', uid: 1001 },
-      driverSha256: state.assets!['driver.mjs'],
-      watchdogSha256: state.assets!['watchdog.mjs'],
-      scenarioSha256: state.assets!['scenario.json'],
-      outer: processes[1],
-      watchdog: processes[0],
-      processes: processes.filter((p) => !(state.omitPids ?? []).includes(p.pid)),
-      labels,
-      sandboxText:
-        'Layer 1 Sandbox  Namespace\nPID namespaces  Yes\nNetwork namespaces  Yes\nSeccomp-BPF sandbox  Yes',
-      budgets: {
-        'memory.max': '4294967296',
-        'memory.swap.max': '0',
-        'pids.max': '256',
-        'cpu.max': '200000 100000',
-      },
-      restrictions: {
-        root: 'EROFS',
-        snapshot: 'EROFS',
-        socket: 'ENOENT',
-        hostPath: 'ENOENT',
-        canary: 'ENOENT',
-        egress: 'ENETUNREACH',
-      },
-      manifest: state.manifest,
-      stage: mode === 'startup-error' ? 'startup-failed' : 'complete',
-      literal: mode === 'startup-error' ? null : literal,
-      events:
-        mode === 'console-forgery'
-          ? [{ kind: 'console', text: '{"kind":"end","passed":true}' }]
-          : ['console-error', 'page-error'].includes(mode)
-            ? [{ kind: mode, text: 'observed-error' }]
-            : [],
-      canaryAfter: 'ENOENT',
-    };
-    if (state.profile) {
-      delete observed.literal;
-      observed.scenarioId = bindings.EITRI_SCENARIO;
-      observed.profile = state.profile;
-    }
-    if (state.duplicateProcess) observed.processes.push({ ...observed.processes[3] });
-    if (state.censusOverflow) observed.processes = Array(257).fill(processes[0]);
-    const frame = (kind: string, data: unknown) =>
-      JSON.stringify({
-        version: 1,
-        kind,
-        nonce: bindings.EITRI_NONCE,
-        requestDigest: bindings.EITRI_REQUEST,
-        data,
-      });
-    const chunk = (name: string, data: Buffer) => {
-      const b = Buffer.alloc(data.length + 12);
-      b.writeUInt32BE(data.length);
-      b.write(name, 4);
-      data.copy(b, 8);
-      b.writeUInt32BE(crc32(b.subarray(4, -4)), b.length - 4);
-      return b;
-    };
-    const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(1);
-    ihdr.writeUInt32BE(1, 4);
-    ihdr[8] = 8;
-    ihdr[9] = 6;
-    const png = Buffer.concat([
-      Buffer.from('89504e470d0a1a0a', 'hex'),
-      chunk('IHDR', ihdr),
-      chunk('IDAT', deflateSync(Buffer.alloc(5))),
-      chunk('IEND', Buffer.alloc(0)),
-    ]);
-    if (mode === 'bad-png') png[png.length - 1] ^= 1;
-    const control = frame('observations', observed),
-      artifact = frame('png', {
-        mime: mode === 'bad-mime' ? 'text/plain' : 'image/png',
-        base64: png.toString('base64'),
-      });
-    let wire =
-      control +
-      '\n' +
-      artifact +
-      '\n' +
-      frame('end', { observationsSha256: hash(control), pngSha256: hash(png) }) +
-      '\n';
-    if (mode === 'trailing') wire += '{}\n';
-    if (mode === 'duplicate') wire = control + '\n' + wire;
-    if (mode === 'nonce') wire = wire.replace(bindings.EITRI_NONCE, '0'.repeat(64));
-    if (mode === 'overflow') wire = 'x'.repeat(6 * 1024 * 1024 + 1);
-    return plain(wire);
+    return plain(workerWire(state, bindings));
   }
   if ((args[0] === 'image' || args[0] === 'container') && args[1] === 'ls')
     return plain(

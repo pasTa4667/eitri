@@ -97,7 +97,7 @@ T0 baseline + test layout + architecture test
 ### Phase C: Contained browser validator
 - [x] C1a: Docker client seam and CLI adapter, with adapter tests
 - [x] C1b: Migrate test fakes from `PATH`/`Reflect` patches to the in-memory adapter
-- [ ] C2: Extract the observation protocol as a pure module
+- [x] C2: Extract the observation protocol as a pure module
 - [ ] C3: Extract the run journal
 - [ ] C4: Design the narrowed validator interface (design-it-twice, user review)
 - [ ] C5a: Implement the interface; migrate the Validation module and prototypes
