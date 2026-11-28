@@ -17,7 +17,6 @@ export {
   consumedAdmissionObservation,
   sourceAuthorityValue,
   validateLiveWorkerExecutionFacts,
-  validateRetainedWorkerExecutionFacts,
 } from './worker-facts.ts';
 export {
   hasFields,
@@ -26,3 +25,4 @@ export {
   validateSourceAction,
 } from './action-source.ts';
 export { parseCheckExecution } from './check-execution.ts';
+export { ValidationRecords } from './records.ts';

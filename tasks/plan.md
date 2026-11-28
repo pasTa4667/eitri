@@ -79,7 +79,7 @@ T0 baseline + test layout + architecture test
 ### Phase A: Validation module
 - [x] A1: Design the Validation interface (design-it-twice, user review, ADR-0007)
 - [x] A2: Move evidence admission, the worker scope and pure helpers into `src/validation/`
-- [ ] A3: Extract validation records (bindings, action sources, journal binding)
+- [x] A3: Extract validation records (bindings, action sources, journal binding)
 - [ ] A4: Extract the remediation workspace lifecycle and option validation
 - [ ] A5a: Extract worker journal access and inspections
 - [ ] A5b: Extract check dispatch and candidate revision selection

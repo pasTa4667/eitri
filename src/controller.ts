@@ -11,7 +11,6 @@ import {
   repositoryId,
   requestId,
   virtualPath,
-  gitRevision,
   sha256,
 } from './workspace.ts';
 import type { BaselineFile, BrokerEdit, GitRevision, SavedReceipt } from './workspace.ts';
@@ -25,6 +24,7 @@ import type {
 import { NativeCase } from './native.ts';
 import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
 import {
+  ValidationRecords,
   WorkerExecutionScope,
   captureWorkerExecutionAnchor,
   checkpointEvidence,
@@ -35,8 +35,6 @@ import {
   sameAction,
   sourceAuthorityValue,
   validateLiveWorkerExecutionFacts,
-  validateRetainedWorkerExecutionFacts,
-  validateSourceAction,
 } from './validation/index.ts';
 import type {
   ActionSource,
@@ -50,7 +48,6 @@ import type {
   WorkerExecutionCapture,
   WorkerExecutionFactsObservation,
   WorkerJournalBinding,
-  WorkspaceBinding,
 } from './validation/index.ts';
 export type {
   OfflineActionWorkspace,
@@ -142,7 +139,7 @@ export class Controller {
   private allowance: number;
   private workspaces?: WorkspaceStore;
   private workspaceQueue: Promise<unknown> = Promise.resolve();
-  private sourceDigest?: string;
+  private records: ValidationRecords;
   private completions = new WeakMap<
     Action,
     Pick<Case, 'epoch' | 'attempt' | 'status' | 'version'>
@@ -152,6 +149,7 @@ export class Controller {
     this.directory = directory;
     this.db = db;
     this.workflow = new WorkflowGate(db);
+    this.records = new ValidationRecords(db, options, (id) => this.get(id));
     this.options = options;
     let last = 0;
     this.clock = () => {
@@ -315,14 +313,14 @@ export class Controller {
         fail('offline-workspace-required');
       return;
     }
-    this.sourceDigest = offlineSourceDigest(offline);
+    this.records.sourceDigest = offlineSourceDigest(offline);
     if (row) {
       const saved = JSON.parse(String(row.value));
       if (
         !saved ||
         !hasFields(saved, ['version', 'sourceDigest', 'state']) ||
         saved.version !== 1 ||
-        saved.sourceDigest !== this.sourceDigest ||
+        saved.sourceDigest !== this.records.sourceDigest ||
         !['opening', 'ready'].includes(saved.state)
       )
         fail('offline-workspace-configuration-mismatch');
@@ -333,7 +331,7 @@ export class Controller {
         'offline_workspace',
         JSON.stringify({
           version: 1,
-          sourceDigest: this.sourceDigest,
+          sourceDigest: this.records.sourceDigest,
           state: 'opening',
         }),
       );
@@ -354,7 +352,7 @@ export class Controller {
     this.db.prepare("UPDATE metadata SET value=? WHERE key='offline_workspace'").run(
       JSON.stringify({
         version: 1,
-        sourceDigest: this.sourceDigest,
+        sourceDigest: this.records.sourceDigest,
         state: 'ready',
       }),
     );
@@ -416,7 +414,7 @@ export class Controller {
       };
     });
     const inventory = await reading.inventory;
-    const source = this.source(id, actionId);
+    const source = this.records.source(id, actionId);
     const intent = source.workerIntent;
     if (!intent) return { state: 'unrecorded' };
     const runs = inventory.runs.filter(
@@ -438,28 +436,14 @@ export class Controller {
       return structuredClone({ state: 'conflict', intent, runs });
     return structuredClone({ state: 'matched', intent, run });
   }
-  private workerJournalBinding(): WorkerJournalBinding {
-    const row = this.db
-      .prepare("SELECT value FROM metadata WHERE key='offline_worker_journal'")
-      .get();
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const binding = row ? JSON.parse(String(row.value)) : fail('invalid-worker-journal-binding');
-    if (
-      !binding ||
-      !hasFields(binding, ['version', 'directory', 'ownerId', 'configurationDigest']) ||
-      !isDeepStrictEqual(binding, { version: 1, ...configured })
-    )
-      fail('invalid-worker-journal-binding');
-    return binding;
-  }
   private retainWorkerExecutionFacts(
     capture: WorkerExecutionCapture,
     observation: FrozenBrowserAdmissionObservation,
   ): undefined {
     this.transaction(() => {
       const original = capture.source;
-      const current = this.source(original.action.caseId, original.action.id);
-      const binding = this.workerJournalBinding();
+      const current = this.records.source(original.action.caseId, original.action.id);
+      const binding = this.records.workerJournalBinding();
       if (
         !isDeepStrictEqual(binding, capture.binding) ||
         current.state === 'selecting' ||
@@ -476,17 +460,15 @@ export class Controller {
           fail('worker-execution-facts-conflict');
         return;
       }
-      this.db
-        .prepare('UPDATE action_sources SET value=? WHERE action_id=?')
-        .run(JSON.stringify({ ...current, workerExecutionFacts: facts }), original.action.id);
+      this.records.replaceSource(original.action.id, { ...current, workerExecutionFacts: facts });
     });
   }
   inspectWorkerExecutionFacts(id: string, actionId: string): WorkerExecutionFactsObservation {
     if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
     if (this.closing) fail('controller-closed');
-    const source = this.source(id, actionId);
+    const source = this.records.source(id, actionId);
     if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    return this.workerExecutionFactsObservation(source, this.workerJournalBinding());
+    return this.workerExecutionFactsObservation(source, this.records.workerJournalBinding());
   }
   private workerExecutionFactsObservation(
     source: ActionSource,
@@ -532,12 +514,12 @@ export class Controller {
     if (this.closing) fail('controller-closed');
     const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
     const binding = { ...configured };
-    const source = this.source(id, actionId);
+    const source = this.records.source(id, actionId);
     if (!source.workerIntent) return { state: 'unrecorded' };
     const intent = structuredClone(source.workerIntent);
     const independentExecutionPins = this.workerExecutionFactsObservation(
       source,
-      this.workerJournalBinding(),
+      this.records.workerJournalBinding(),
     );
     return this.workspaceSerial(async (): Promise<WorkerConsumedHistoryObservation> => {
       if (this.workerScopes.size !== 0) fail('worker-history-busy');
@@ -590,52 +572,16 @@ export class Controller {
     this.workspaceQueue = next.catch(() => {});
     return next;
   }
-  private saveBinding(binding: WorkspaceBinding) {
-    this.db
-      .prepare(
-        'INSERT INTO workspace_bindings VALUES (?,?) ON CONFLICT(case_id) DO UPDATE SET value=excluded.value',
-      )
-      .run(binding.caseId, JSON.stringify(binding));
-  }
-  private binding(id: string): WorkspaceBinding {
-    const row = this.db.prepare('SELECT value FROM workspace_bindings WHERE case_id=?').get(id);
-    const b: WorkspaceBinding = row
-      ? JSON.parse(String(row.value))
-      : fail('workspace-binding-missing');
-    if (
-      !b ||
-      b.caseId !== id ||
-      !uuid(b.caseId) ||
-      b.repositoryId !== this.options.offlineWorkspace?.repositoryId ||
-      b.sourceDigest !== this.sourceDigest ||
-      !['planned', 'provisioning', 'ready', 'uncertain'].includes(b.state)
-    )
-      fail('invalid-workspace-binding');
-    repositoryId(b.repositoryId);
-    if (
-      !hasFields(b, [
-        'caseId',
-        'repositoryId',
-        'sourceDigest',
-        'state',
-        ...(b.state === 'ready' ? ['baseRevision'] : b.state === 'uncertain' ? ['reason'] : []),
-      ])
-    )
-      fail('invalid-workspace-binding');
-    if (b.state === 'ready') gitRevision(b.baseRevision);
-    if (b.state === 'uncertain' && !text(b.reason, 512)) fail('invalid-workspace-binding');
-    return b;
-  }
   private workspaceReady(id: string): boolean {
-    return !this.options.offlineWorkspace || this.binding(id).state === 'ready';
+    return !this.options.offlineWorkspace || this.records.binding(id).state === 'ready';
   }
   private parkWorkspace(id: string, error: unknown) {
     const reason = error instanceof ControlError ? error.code : 'workspace-recovery-failed';
     this.transaction(() => {
-      this.saveBinding({
+      this.records.saveBinding({
         caseId: id,
         repositoryId: this.options.offlineWorkspace!.repositoryId,
-        sourceDigest: this.sourceDigest!,
+        sourceDigest: this.records.sourceDigest!,
         state: 'uncertain',
         reason,
       });
@@ -654,11 +600,11 @@ export class Controller {
     if (!this.options.offlineWorkspace) return;
     await this.workspaceSerial(async () => {
       try {
-        const binding = this.binding(id);
+        const binding = this.records.binding(id);
         if (binding.state === 'uncertain') return;
         let workspace;
         if (binding.state === 'planned') {
-          this.saveBinding({ ...binding, state: 'provisioning' });
+          this.records.saveBinding({ ...binding, state: 'provisioning' });
           this.options.fault?.('after-workspace-provision-intent', id);
           workspace = await this.workspaces!.provision({
             caseId: caseId(id),
@@ -688,104 +634,22 @@ export class Controller {
             binding.sourceDigest
           )
             fail('workspace-initial-source-mismatch');
-          this.saveBinding({ ...binding, state: 'ready', baseRevision: workspace.baseRevision });
+          this.records.saveBinding({
+            ...binding,
+            state: 'ready',
+            baseRevision: workspace.baseRevision,
+          });
         }
       } catch (error) {
         this.parkWorkspace(id, error);
       }
     });
   }
-  private saveSource(source: ActionSource) {
-    this.db
-      .prepare(
-        'INSERT INTO action_sources VALUES (?,?,?) ON CONFLICT(action_id) DO UPDATE SET value=excluded.value',
-      )
-      .run(source.action.id, source.action.caseId, JSON.stringify(source));
-  }
-  private source(id: string, actionId: string): ActionSource {
-    const row = this.db
-      .prepare('SELECT case_id,value FROM action_sources WHERE action_id=?')
-      .get(actionId);
-    const s: ActionSource = row ? JSON.parse(String(row.value)) : fail('action-source-missing');
-    if (
-      !s ||
-      row!.case_id !== id ||
-      s.action?.caseId !== id ||
-      s.action.id !== actionId ||
-      !['baseline', 'checkpoint', 'unit', 'regression', 'build', 'browser'].includes(s.kind) ||
-      !['selecting', 'selected', 'settled', 'interrupted'].includes(s.state)
-    )
-      fail('invalid-action-source');
-    if (
-      !hasFields(s, [
-        'action',
-        'kind',
-        'state',
-        ...(s.workerIntent === undefined ? [] : ['workerIntent']),
-        ...(Object.hasOwn(s, 'workerExecutionFacts') ? ['workerExecutionFacts'] : []),
-        ...(s.state === 'selecting'
-          ? ['expected']
-          : s.state === 'interrupted'
-            ? ['reason', 'frozen']
-            : ['frozen']),
-      ])
-    )
-      fail('invalid-action-source');
-    validateSourceAction(s.action, this.get(id));
-    if (s.state === 'selecting') {
-      const e = s.expected;
-      if (
-        !e ||
-        !hasFields(e, ['revision', 'tree', 'manifestDigest', 'sequence']) ||
-        !Number.isSafeInteger(e.sequence) ||
-        e.sequence < 0 ||
-        e.sequence > workspaceLimits.receipts
-      )
-        fail('invalid-action-source');
-      gitRevision(e.revision);
-      gitRevision(e.tree);
-      sha256(e.manifestDigest);
-    } else if (s.frozen !== null) {
-      if (s.frozen?.caseId !== id || !hasFields(s.frozen, ['caseId', 'revision', 'manifestDigest']))
-        fail('foreign-action-source');
-      gitRevision(s.frozen.revision);
-      sha256(s.frozen.manifestDigest);
-    } else if (s.state !== 'interrupted') fail('invalid-action-source');
-    if (s.state === 'interrupted' && !text(s.reason, 512)) fail('invalid-action-source');
-    if (s.workerIntent !== undefined) {
-      const intent = s.workerIntent;
-      if (
-        !this.options.offlineWorkerJournal ||
-        !intent ||
-        !hasFields(intent, ['request', 'requestDigest']) ||
-        s.state === 'selecting' ||
-        !s.frozen ||
-        (s.kind !== 'baseline' && s.kind !== 'browser')
-      )
-        return fail('invalid-worker-intent');
-      const request = frozenBrowserRequest(intent.request);
-      if (
-        digest(request) !== intent.requestDigest ||
-        digest(request.frozen) !== digest(s.frozen) ||
-        request.action.caseId !== s.action.caseId ||
-        request.action.actionId !== s.action.id ||
-        request.action.epoch !== s.action.epoch ||
-        request.role !== (s.kind === 'baseline' ? 'baseline' : 'candidate') ||
-        request.allowanceMs > s.action.limitMs
-      )
-        fail('invalid-worker-intent');
-    }
-    if (Object.hasOwn(s, 'workerExecutionFacts')) {
-      if (!s.workerIntent) return fail('invalid-worker-execution-facts');
-      validateRetainedWorkerExecutionFacts(s.workerExecutionFacts, s.workerIntent);
-    }
-    return s;
-  }
   private captureConsumedCheckAuthority(id: string, supplied: Action, signal: AbortSignal) {
     const action = structuredClone(supplied);
     const capture = () => {
       const { c } = this.checkAllowance(id, action, signal);
-      const source = this.source(id, action.id);
+      const source = this.records.source(id, action.id);
       if (
         source.state !== 'selected' ||
         !sameAction(source.action, action) ||
@@ -794,13 +658,13 @@ export class Controller {
         !source.workerExecutionFacts
       )
         return fail('consumed-check-authority-unavailable');
-      const workspace = this.binding(id);
+      const workspace = this.records.binding(id);
       const revision =
         source.kind === 'baseline'
           ? (c.base ?? (workspace.state === 'ready' ? workspace.baseRevision : null))
           : c.candidate;
       if (!revision || source.frozen.revision !== revision) fail('consumed-check-revision-changed');
-      const binding = this.workerJournalBinding();
+      const binding = this.records.workerJournalBinding();
       const anchor: NativeExecutionAnchor = {
         action,
         kind: source.kind,
@@ -838,14 +702,13 @@ export class Controller {
   ): Promise<OfflineActionWorkspace> {
     return this.workspaceSerial(async () => {
       this.sourceAuthority(id, action, signal, live);
-      if (this.db.prepare('SELECT action_id FROM action_sources WHERE action_id=?').get(action.id))
-        fail('action-source-already-selected');
+      if (this.records.hasSource(action.id)) fail('action-source-already-selected');
       const workspace = await this.workspaces!.inspect(caseId(id)).catch((error) => {
         this.parkWorkspace(id, error);
         throw error;
       });
       this.sourceAuthority(id, action, signal, live);
-      const binding = this.binding(id);
+      const binding = this.records.binding(id);
       if (
         binding.state !== 'ready' ||
         workspace.state !== 'ready' ||
@@ -855,7 +718,7 @@ export class Controller {
         this.parkWorkspace(id, new ControlError('workspace-binding-not-ready'));
         return fail('workspace-binding-not-ready');
       }
-      this.saveSource({
+      this.records.saveSource({
         action: { ...action },
         kind,
         state: 'selecting',
@@ -870,7 +733,7 @@ export class Controller {
       );
       this.options.fault?.('after-source-freeze', id);
       this.sourceAuthority(id, action, signal, live);
-      this.saveSource({ action: { ...action }, kind, state: 'selected', frozen });
+      this.records.saveSource({ action: { ...action }, kind, state: 'selected', frozen });
       this.options.fault?.('after-source-selection-receipt', id);
       return Object.freeze({
         selection: Object.freeze({ ...frozen }),
@@ -881,7 +744,7 @@ export class Controller {
     });
   }
   private selectedSource(id: string, action: Action, kind: Check['kind']) {
-    const source = this.source(id, action.id);
+    const source = this.records.source(id, action.id);
     if (source.state !== 'selected' || source.kind !== kind || !sameAction(source.action, action))
       return fail('action-source-not-selected');
     return source.frozen;
@@ -948,15 +811,13 @@ export class Controller {
   private async recoverSources(id: string) {
     if (!this.options.offlineWorkspace) return;
     try {
-      for (const row of this.db
-        .prepare('SELECT action_id FROM action_sources WHERE case_id=?')
-        .all(id)) {
-        const s = this.source(id, String(row.action_id));
+      for (const actionId of this.records.sourceIds(id)) {
+        const s = this.records.source(id, actionId);
         const live = this.db
           .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
           .get(s.action.id, id);
         if (s.state === 'selecting' || s.state === 'selected')
-          this.saveSource({
+          this.records.saveSource({
             action: s.action,
             kind: s.kind,
             ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
@@ -970,10 +831,8 @@ export class Controller {
         if ((s.state === 'selecting' || s.state === 'selected') && !live)
           fail('orphan-action-source');
       }
-      for (const row of this.db
-        .prepare('SELECT action_id FROM action_sources WHERE case_id=?')
-        .all(id)) {
-        const s = this.source(id, String(row.action_id));
+      for (const actionId of this.records.sourceIds(id)) {
+        const s = this.records.source(id, actionId);
         if (s.state !== 'selecting' && s.frozen)
           await this.workspaces!.readFrozen(s.frozen, new AbortController().signal);
       }
@@ -1118,10 +977,10 @@ export class Controller {
     };
     this.save(c);
     if (this.options.offlineWorkspace)
-      this.saveBinding({
+      this.records.saveBinding({
         caseId: c.id,
         repositoryId: this.options.offlineWorkspace.repositoryId,
-        sourceDigest: this.sourceDigest!,
+        sourceDigest: this.records.sourceDigest!,
         state: 'planned',
       });
     this.db
@@ -1546,7 +1405,7 @@ export class Controller {
       const { c, remainingMs } = allowance;
       if (c.status !== 'running') fail('check-dispatch-denied');
       if (this.options.offlineWorkerJournal && (kind === 'baseline' || kind === 'browser')) {
-        const selected = this.source(id, action.id);
+        const selected = this.records.source(id, action.id);
         if (selected.state !== 'selected' || selected.workerIntent)
           return fail('invalid-worker-intent');
         const workerRequest = frozenBrowserRequest({
@@ -1556,23 +1415,25 @@ export class Controller {
           role: kind === 'baseline' ? 'baseline' : 'candidate',
           allowanceMs: Math.min(60_000, remainingMs),
         });
-        this.saveSource({
+        this.records.saveSource({
           ...selected,
           workerIntent: { request: workerRequest, requestDigest: digest(workerRequest) },
         });
         this.options.fault?.('after-worker-intent', id);
         if (this.options.offlineWorkerAcceptance) {
-          const retained = sourceAuthorityValue(this.source(id, action.id));
+          const retained = sourceAuthorityValue(this.records.source(id, action.id));
           const assertCurrentAuthority = (): true => {
             this.sourceAuthority(id, action, signal, () => live);
-            if (!isDeepStrictEqual(sourceAuthorityValue(this.source(id, action.id)), retained))
+            if (
+              !isDeepStrictEqual(sourceAuthorityValue(this.records.source(id, action.id)), retained)
+            )
               fail('worker-acceptance-source-changed');
             return true;
           };
           if (this.options.offlineWorkerConsumption) {
             const capture = captureWorkerExecutionAnchor(
-              this.source(id, action.id),
-              this.workerJournalBinding(),
+              this.records.source(id, action.id),
+              this.records.workerJournalBinding(),
             );
             workerScope = new WorkerExecutionScope(
               workerRequest,
@@ -1744,7 +1605,7 @@ export class Controller {
           const evidence = await this.workspaceSerial(() =>
             checkpointEvidence(
               this.workspaces!,
-              this.binding(id).repositoryId,
+              this.records.binding(id).repositoryId,
               selected,
               edits[0],
               execution.configuration,
@@ -1784,7 +1645,7 @@ export class Controller {
             })
           )
             fail('consumed-check-consumption-mismatch');
-          const binding = this.workerJournalBinding();
+          const binding = this.records.workerJournalBinding();
           const acquisition = this.workspaceSerial(async () => {
             authority.assertCurrent();
             if (this.workerScopes.size !== 0) fail('worker-history-busy');
@@ -1849,32 +1710,7 @@ export class Controller {
       else if (failed && c.status === 'running' && c.epoch === action.epoch)
         this.attention(c, failed === 'sign-in-required' ? failed : `${action.kind}-action-failed`);
       if (current) this.save(c);
-      if (
-        this.options.offlineWorkspace &&
-        this.db.prepare('SELECT action_id FROM action_sources WHERE action_id=?').get(action.id)
-      ) {
-        const s = this.source(action.caseId, action.id);
-        if (s.state === 'selecting' || s.state === 'selected') {
-          if (
-            !uncertain &&
-            !failed &&
-            c.epoch === action.epoch &&
-            ['running', 'pause-requested'].includes(c.status) &&
-            s.state === 'selected'
-          )
-            this.saveSource({ ...s, state: 'settled' });
-          else
-            this.saveSource({
-              action: s.action,
-              kind: s.kind,
-              ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
-              ...(s.workerExecutionFacts ? { workerExecutionFacts: s.workerExecutionFacts } : {}),
-              state: 'interrupted',
-              reason: 'source-action-interrupted',
-              frozen: s.state === 'selected' ? s.frozen : null,
-            });
-        }
-      }
+      this.records.finishSource(action, c, uncertain, failed);
       this.db.prepare('DELETE FROM actions WHERE id=?').run(action.id);
       return expired;
     });

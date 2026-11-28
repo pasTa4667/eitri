@@ -85,7 +85,7 @@ Plan and decisions: [plan.md](plan.md). Line numbers refer to `main` @ 23f6c86 a
 It is constructed with the `DatabaseSync` and a case lookup, and never begins its own transaction.
 
 **Acceptance criteria:**
-- [ ] `controller.ts` contains no SQL that mentions `workspace_bindings`, `action_sources`, `offline_workspace` or `offline_worker_journal`.
+- [ ] `controller.ts` contains no SQL that mentions `workspace_bindings`, `action_sources`, `offline_workspace` or `offline_worker_journal`, except in the schema and in `openWorkspaces`/`openWorkerJournalBinding`, which move whole in A4/A5a.
 - [ ] Rows written are byte-identical, as shown by the existing raw-SQL tests (`controller-workspace`, `controller-worker-*`, `check-dispatch`) passing unmodified.
 - [ ] `finishAction` still settles the action source in the *same* transaction as the case update.
 
