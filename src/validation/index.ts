@@ -12,12 +12,7 @@ export {
 export { checkpointEvidence, validateCheckpointCheck } from './checkpoint.ts';
 export { protectedTestingSuite } from './testing-gate.ts';
 export { WorkerExecutionScope } from './worker-execution-scope.ts';
-export {
-  captureWorkerExecutionAnchor,
-  consumedAdmissionObservation,
-  sourceAuthorityValue,
-  validateLiveWorkerExecutionFacts,
-} from './worker-facts.ts';
+export { captureWorkerExecutionAnchor, sourceAuthorityValue } from './worker-facts.ts';
 export { hasFields, sameAction, validateSourceAction } from './action-source.ts';
 export { parseCheckExecution } from './check-execution.ts';
 export { Validation, normalizeValidationOptions } from './validation.ts';

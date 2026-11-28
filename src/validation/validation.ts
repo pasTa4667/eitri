@@ -12,7 +12,15 @@ import {
 } from '../workspace.ts';
 import { hasFields, offlineSourceDigest, sameAction } from './action-source.ts';
 import { ValidationRecords } from './records.ts';
-import type { OfflineWorkerJournalOptions, OfflineWorkspaceOptions } from './types.ts';
+import type {
+  OfflineWorkerJournalOptions,
+  OfflineWorkspaceOptions,
+  WorkerAssociationObservation,
+  WorkerConsumedAdmissionObservation,
+  WorkerConsumedHistoryObservation,
+  WorkerExecutionFactsObservation,
+} from './types.ts';
+import { WorkerJournal } from './worker-journal.ts';
 import type { Case } from '../domain.ts';
 
 export type ValidationOptions = {
@@ -34,6 +42,8 @@ export type ValidationPorts = Readonly<{
   actionRecord(caseId: string, actionId: string): string | undefined;
   // Session transition after the workspace binding becomes uncertain; runs inside transaction().
   park(caseId: string, reason: string): void;
+  // A worker scope finished draining; Controller re-evaluates workflow settle.
+  workerDrained(): void;
 }>;
 
 // Static option checks, run before Controller.open touches storage. Error order is unchanged.
@@ -113,6 +123,7 @@ export class Validation {
   // Transitional during Phase A: Controller code that has not moved yet still reaches these.
   records: ValidationRecords;
   workspaces?: WorkspaceStore;
+  workers: WorkerJournal;
   private queue: Promise<unknown> = Promise.resolve();
   private directory: string;
   private db: DatabaseSync;
@@ -129,6 +140,38 @@ export class Validation {
     this.options = options;
     this.ports = ports;
     this.records = new ValidationRecords(db, options, (id) => ports.getCase(id));
+    this.workers = new WorkerJournal(db, options, this.records, {
+      transaction: (work) => ports.transaction(work),
+      closing: () => ports.closing(),
+      serial: (work) => this.serial(work),
+      workspaces: () => this.workspaces!,
+      drained: () => ports.workerDrained(),
+    });
+  }
+  inspectWorkerAssociation(id: string, actionId: string): Promise<WorkerAssociationObservation> {
+    return this.workers.inspectAssociation(id, actionId);
+  }
+  inspectWorkerExecutionFacts(id: string, actionId: string): WorkerExecutionFactsObservation {
+    return this.workers.inspectExecutionFacts(id, actionId);
+  }
+  inspectWorkerConsumedHistory(
+    id: string,
+    actionId: string,
+  ): Promise<WorkerConsumedHistoryObservation> {
+    return this.workers.inspectConsumedHistory(id, actionId);
+  }
+  inspectWorkerConsumedAdmission(
+    id: string,
+    actionId: string,
+  ): Promise<WorkerConsumedAdmissionObservation> {
+    return this.workers.inspectConsumedAdmission(id, actionId);
+  }
+  // Runs on every case save: revokes worker scopes the case no longer authorises.
+  caseChanged(c: Case) {
+    this.workers.caseChanged(c);
+  }
+  drainState(): Readonly<{ busy: boolean; drainFailed: boolean }> {
+    return this.workers.state();
   }
   // Records the planned binding; runs inside the admission transaction.
   planWorkspace(id: string) {
@@ -147,6 +190,10 @@ export class Validation {
     return this.workspaces?.close();
   }
   async open() {
+    await this.openWorkspaces();
+    await this.workers.open();
+  }
+  private async openWorkspaces() {
     const row = this.db.prepare("SELECT value FROM metadata WHERE key='offline_workspace'").get();
     const offline = this.options.offlineWorkspace;
     if (!offline) {

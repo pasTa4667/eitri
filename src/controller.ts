@@ -8,7 +8,6 @@ import { workspaceLimits, caseId, requestId, sha256 } from './workspace.ts';
 import type { BaselineFile, BrokerEdit, GitRevision, SavedReceipt } from './workspace.ts';
 import { FrozenBrowserValidator, frozenBrowserRequest } from './frozen-browser.ts';
 import type {
-  RecoveryInventory,
   FrozenBrowserAcceptance,
   FrozenBrowserAdmissionObservation,
   FrozenBrowserConsumption,
@@ -21,15 +20,12 @@ import {
   WorkerExecutionScope,
   captureWorkerExecutionAnchor,
   checkpointEvidence,
-  consumedAdmissionObservation,
   hasFields,
   parseCheckExecution,
   sameAction,
   sourceAuthorityValue,
-  validateLiveWorkerExecutionFacts,
 } from './validation/index.ts';
 import type {
-  ActionSource,
   NativeExecutionAnchor,
   OfflineActionWorkspace,
   OfflineWorkerJournalOptions,
@@ -39,7 +35,6 @@ import type {
   WorkerConsumedHistoryObservation,
   WorkerExecutionCapture,
   WorkerExecutionFactsObservation,
-  WorkerJournalBinding,
 } from './validation/index.ts';
 export type {
   OfflineActionWorkspace,
@@ -117,11 +112,7 @@ export class Controller {
   private queue: Promise<unknown> = Promise.resolve();
   private closing = false;
   private closure?: Promise<void>;
-  private workerScopes = new Map<Action, WorkerExecutionScope>();
-  private workerDrains = new Set<Promise<void>>();
-  private workerDrainFailed = false;
   private nativeDrainFailed = false;
-  private workerInspections = new Set<Promise<unknown>>();
   private starting = true;
   private tickScheduled = false;
   private polling = false;
@@ -161,6 +152,7 @@ export class Controller {
         } else this.attention(c, reason);
         this.save(c);
       },
+      workerDrained: () => this.settleWorkflow(),
     });
     this.options = options;
     let last = 0;
@@ -229,7 +221,6 @@ export class Controller {
         fail('unsupported-schema');
       controller = new Controller(directory, db, options);
       await controller.validation.open();
-      await controller.openWorkerJournalBinding();
       await controller.recover();
       controller.starting = false;
       controller.schedule();
@@ -245,220 +236,32 @@ export class Controller {
       throw error;
     }
   }
-  private async workerInventory(binding: WorkerJournalBinding): Promise<RecoveryInventory> {
-    const journal = await FrozenBrowserValidator.open({
-      directory: binding.directory,
-      workspace: this.validation.workspaces!,
-      mode: 'journal-only',
-      expectedIdentity: {
-        ownerId: binding.ownerId,
-        configurationDigest: sha256(binding.configurationDigest),
-      },
-    });
-    try {
-      return await journal.inventory();
-    } finally {
-      await journal.close();
-    }
-  }
-  private async openWorkerJournalBinding() {
-    const row = this.db
-      .prepare("SELECT value FROM metadata WHERE key='offline_worker_journal'")
-      .get();
-    const configured = this.options.offlineWorkerJournal;
-    if (!configured) {
-      if (row) fail('offline-worker-journal-required');
-      return;
-    }
-    const binding: WorkerJournalBinding = { version: 1, ...configured };
-    if (row && digest(JSON.parse(String(row.value))) !== digest(binding))
-      fail('offline-worker-journal-configuration-mismatch');
-    await this.workerInventory(binding);
-    if (!row)
-      this.db
-        .prepare('INSERT INTO metadata VALUES (?,?)')
-        .run('offline_worker_journal', JSON.stringify(binding));
-  }
   inspectWorkerAssociation(id: string, actionId: string): Promise<WorkerAssociationObservation> {
-    const inspection = this.readWorkerAssociation(id, actionId);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
-  }
-  private async readWorkerAssociation(
-    id: string,
-    actionId: string,
-  ): Promise<WorkerAssociationObservation> {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const reading = await this.validation.serial(async () => {
-      for (const scope of this.workerScopes.values()) {
-        const inventory = scope.inventory();
-        if (inventory) return { inventory };
-      }
-      return {
-        inventory: Promise.resolve(await this.workerInventory({ version: 1, ...configured })),
-      };
-    });
-    const inventory = await reading.inventory;
-    const source = this.validation.records.source(id, actionId);
-    const intent = source.workerIntent;
-    if (!intent) return { state: 'unrecorded' };
-    const runs = inventory.runs.filter(
-      (run) =>
-        run.request.action.caseId === intent.request.action.caseId &&
-        run.request.action.actionId === intent.request.action.actionId &&
-        run.request.action.epoch === intent.request.action.epoch,
-    );
-    if (runs.length === 0) return structuredClone({ state: 'absent', intent });
-    const run = runs[0];
-    if (
-      runs.length !== 1 ||
-      !isDeepStrictEqual(run.request, intent.request) ||
-      digest(run.request) !== intent.requestDigest ||
-      digest(intent.request) !== intent.requestDigest ||
-      run.requestDigest !== intent.requestDigest ||
-      run.configurationDigest !== configured.configurationDigest
-    )
-      return structuredClone({ state: 'conflict', intent, runs });
-    return structuredClone({ state: 'matched', intent, run });
-  }
-  private retainWorkerExecutionFacts(
-    capture: WorkerExecutionCapture,
-    observation: FrozenBrowserAdmissionObservation,
-  ): undefined {
-    this.transaction(() => {
-      const original = capture.source;
-      const current = this.validation.records.source(original.action.caseId, original.action.id);
-      const binding = this.validation.records.workerJournalBinding();
-      if (
-        !isDeepStrictEqual(binding, capture.binding) ||
-        current.state === 'selecting' ||
-        !current.frozen ||
-        !isDeepStrictEqual(current.action, original.action) ||
-        current.kind !== original.kind ||
-        !isDeepStrictEqual(current.frozen, original.frozen) ||
-        !isDeepStrictEqual(current.workerIntent, original.workerIntent)
-      )
-        fail('worker-execution-facts-conflict');
-      const facts = validateLiveWorkerExecutionFacts(capture, observation);
-      if (current.workerExecutionFacts) {
-        if (!isDeepStrictEqual(current.workerExecutionFacts, facts))
-          fail('worker-execution-facts-conflict');
-        return;
-      }
-      this.validation.records.replaceSource(original.action.id, {
-        ...current,
-        workerExecutionFacts: facts,
-      });
-    });
+    return this.validation.inspectWorkerAssociation(id, actionId);
   }
   inspectWorkerExecutionFacts(id: string, actionId: string): WorkerExecutionFactsObservation {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const source = this.validation.records.source(id, actionId);
-    if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    return this.workerExecutionFactsObservation(
-      source,
-      this.validation.records.workerJournalBinding(),
-    );
-  }
-  private workerExecutionFactsObservation(
-    source: ActionSource,
-    binding: WorkerJournalBinding,
-  ): WorkerExecutionFactsObservation {
-    if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    if (!source.workerExecutionFacts)
-      return { state: 'unavailable', reason: 'not-retained-by-controller' };
-    return structuredClone({
-      state: 'retained',
-      provenance: 'controller-live-consumption',
-      intent: source.workerIntent,
-      binding,
-      facts: source.workerExecutionFacts,
-    });
+    return this.validation.inspectWorkerExecutionFacts(id, actionId);
   }
   /** Correlates retained intent with historical data, not independent execution authority. */
   inspectWorkerConsumedHistory(
     id: string,
     actionId: string,
   ): Promise<WorkerConsumedHistoryObservation> {
-    const inspection = this.readWorkerConsumedHistory(id, actionId);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
+    return this.validation.inspectWorkerConsumedHistory(id, actionId);
   }
   /** Offline scenario observations, never a receipt or current authority. */
   inspectWorkerConsumedAdmission(
     id: string,
     actionId: string,
   ): Promise<WorkerConsumedAdmissionObservation> {
-    const history = this.inspectWorkerConsumedHistory(id, actionId);
-    const inspection = history.then(consumedAdmissionObservation);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
+    return this.validation.inspectWorkerConsumedAdmission(id, actionId);
   }
-  private async readWorkerConsumedHistory(
-    id: string,
-    actionId: string,
-  ): Promise<WorkerConsumedHistoryObservation> {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const binding = { ...configured };
-    const source = this.validation.records.source(id, actionId);
-    if (!source.workerIntent) return { state: 'unrecorded' };
-    const intent = structuredClone(source.workerIntent);
-    const independentExecutionPins = this.workerExecutionFactsObservation(
-      source,
-      this.validation.records.workerJournalBinding(),
-    );
-    return this.validation.serial(async (): Promise<WorkerConsumedHistoryObservation> => {
-      if (this.workerScopes.size !== 0) fail('worker-history-busy');
-      const selected = await FrozenBrowserValidator.readHistoricalSelection({
-        directory: binding.directory,
-        expectedIdentity: {
-          ownerId: binding.ownerId,
-          configurationDigest: sha256(binding.configurationDigest),
-        },
-        action: intent.request.action,
-      });
-      if (!selected) return structuredClone({ state: 'absent', intent });
-      const observed = selected.kind === 'legacy-execution' ? selected : selected.acceptance;
-      if (
-        !isDeepStrictEqual(observed.request, intent.request) ||
-        digest(observed.request) !== intent.requestDigest ||
-        digest(intent.request) !== intent.requestDigest ||
-        observed.requestDigest !== intent.requestDigest ||
-        observed.configurationDigest !== binding.configurationDigest
-      )
-        return structuredClone({
-          state: 'conflict',
-          intent,
-          reason: 'request-mismatch',
-          observed: { provenance: 'worker-journal', value: selected },
-        });
-      if (selected.kind === 'legacy-execution')
-        return structuredClone({
-          state: 'conflict',
-          intent,
-          reason: 'legacy-execution',
-          observed: { provenance: 'worker-journal', value: selected },
-        });
-      return structuredClone({
-        intent,
-        acceptance: { provenance: 'worker-journal', value: selected.acceptance },
-        independentExecutionPins,
-        ...(selected.kind === 'consumed'
-          ? {
-              state: 'consumed',
-              history: { provenance: 'worker-journal' as const, value: selected.history },
-            }
-          : { state: 'accepted-unconsumed' }),
-      });
-    });
+  // The WorkerExecutionScope admission observer; dispatchCheck (A5b) still creates scopes here.
+  private retainWorkerExecutionFacts(
+    capture: WorkerExecutionCapture,
+    observation: FrozenBrowserAdmissionObservation,
+  ): undefined {
+    return this.validation.workers.retainFacts(capture, observation);
   }
   private captureConsumedCheckAuthority(id: string, supplied: Action, signal: AbortSignal) {
     const action = structuredClone(supplied);
@@ -694,15 +497,7 @@ export class Controller {
         'INSERT INTO cases VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
       )
       .run(c.id, c.issueKey, JSON.stringify(c));
-    for (const [action, scope] of this.workerScopes)
-      if (
-        action.caseId === c.id &&
-        (c.status !== 'running' ||
-          c.epoch !== action.epoch ||
-          c.native !== 'ready' ||
-          c.remainingMs <= 0)
-      )
-        this.revokeWorkerScope(action, scope);
+    this.validation.caseChanged(c);
   }
   private charge(c: Case, now = this.clock()) {
     if (c.accountedAt !== null) {
@@ -1165,7 +960,7 @@ export class Controller {
     const callback = this.options.check;
     const revoke = () => {
       live = false;
-      if (workerScope) this.revokeWorkerScope(action, workerScope);
+      if (workerScope) this.validation.workers.revoke(action, workerScope);
     };
     try {
       this.options.fault?.('before-check-dispatch', id);
@@ -1245,7 +1040,7 @@ export class Controller {
               },
               (observation) => this.retainWorkerExecutionFacts(capture, observation),
             );
-            this.workerScopes.set(action, workerScope);
+            this.validation.workers.scopes.set(action, workerScope);
             source = Object.freeze({
               ...source!,
               workerAcceptance: Object.freeze({ accept: workerScope.accept }),
@@ -1420,7 +1215,7 @@ export class Controller {
       case 'consumed-browser': {
         try {
           if (!workerScope) return fail('consumed-check-scope-required');
-          await this.revokeWorkerScope(action, workerScope);
+          await this.validation.workers.revoke(action, workerScope);
           if (consumption.observation.state !== 'completed')
             return fail('consumed-check-consumption-required');
           const authority = this.captureConsumedCheckAuthority(id, action, signal);
@@ -1436,7 +1231,7 @@ export class Controller {
           const binding = this.validation.records.workerJournalBinding();
           const acquisition = this.validation.serial(async () => {
             authority.assertCurrent();
-            if (this.workerScopes.size !== 0) fail('worker-history-busy');
+            if (this.validation.workers.scopes.size !== 0) fail('worker-history-busy');
             const history = await FrozenBrowserValidator.readConsumedReport({
               directory: binding.directory,
               expectedIdentity: {
@@ -1452,10 +1247,7 @@ export class Controller {
             if (history.state !== 'settled') fail('consumed-check-not-settled');
             return history;
           });
-          this.workerInspections.add(acquisition);
-          void acquisition
-            .finally(() => this.workerInspections.delete(acquisition))
-            .catch(() => {});
+          this.validation.workers.track(acquisition);
           const history = await acquisition;
           authority.assertCurrent();
           return { type: 'consumed-browser', history: structuredClone(history) };
@@ -1630,12 +1422,13 @@ export class Controller {
   }
   private settleWorkflow() {
     if (this.closing || this.starting) return;
+    const workers = this.validation.drainState();
     if (
       this.workflow.settle(
         !this.runners.size &&
           !this.polling &&
-          !this.workerDrains.size &&
-          !this.workerDrainFailed &&
+          !workers.busy &&
+          !workers.drainFailed &&
           !this.nativeDrainFailed &&
           !this.db.prepare('SELECT id FROM actions LIMIT 1').get(),
       )
@@ -2044,29 +1837,11 @@ export class Controller {
       this.watchers.delete(update);
     };
   }
-  private revokeWorkerScope(action: Action, scope: WorkerExecutionScope): Promise<void> {
-    scope.revoke();
-    const drainage = scope.close();
-    if (this.workerDrains.has(drainage)) return drainage;
-    this.workerDrains.add(drainage);
-    const cleanup = () => {
-      if (this.workerScopes.get(action) === scope) this.workerScopes.delete(action);
-      this.workerDrains.delete(drainage);
-      this.settleWorkflow();
-    };
-    void drainage
-      .then(cleanup, () => {
-        this.workerDrainFailed = true;
-        cleanup();
-      })
-      .catch(() => {});
-    return drainage;
-  }
   close(): Promise<void> {
     if (this.closure) return this.closure;
     this.closing = true;
     this.pollAbort?.abort();
-    for (const [action, scope] of this.workerScopes) this.revokeWorkerScope(action, scope);
+    this.validation.workers.revokeAll();
     return (this.closure = this.drainClose());
   }
   private async drainClose() {
@@ -2077,16 +1852,14 @@ export class Controller {
     await Promise.allSettled(this.runners.values());
     await Promise.allSettled([this.pollRun]);
     await this.validation.drained();
-    const workersClosed = await Promise.allSettled(this.workerDrains);
-    await Promise.allSettled(this.workerInspections);
+    const workersRejected = await this.validation.workers.drain();
     const workspaceClosed = await Promise.allSettled([this.validation.close()]);
     this.watchers.clear();
     this.db.close();
     openDirectories.delete(this.directory);
     if (this.nativeDrainFailed || closed.some((result) => result.status === 'rejected'))
       fail('native-close-failed');
-    if (this.workerDrainFailed || workersClosed.some((result) => result.status === 'rejected'))
-      fail('worker-close-failed');
+    if (this.validation.drainState().drainFailed || workersRejected) fail('worker-close-failed');
     if (workspaceClosed.some((result) => result.status === 'rejected'))
       fail('workspace-close-failed');
   }

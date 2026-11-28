@@ -141,7 +141,8 @@ It is constructed with the `DatabaseSync` and a case lookup, and never begins it
 **Description:**
 - Move `dispatchCheck` (1608–1935), `selectActionSource`, `readSelectedSource`, `editActionSource`, `sourceAuthority`, `selectedSource` and `captureConsumedCheckAuthority` into the Validation module.
 - Controller provides the authority port (wrapping `checkAllowance`) and the stop port (wrapping `stopCheck`'s case transition).
-- `Controller.save` calls the module's `caseChanged(c)` hook in place of its inline worker-scope revocation loop.
+- ~~`Controller.save` calls the module's `caseChanged(c)` hook in place of its inline worker-scope revocation loop.~~ Done in A5a, because the worker-scope state moved there.
+- Carried over from A5a: Controller still has a private `retainWorkerExecutionFacts` delegate, because 4 test files patch it (`controller-consumed-report-handoff-failures` on `Controller.prototype`; `controller-worker-execution-facts`, `controller-worker-admission-retention` and `controller-worker-admission-crash-worker` on the instance). When `dispatchCheck` moves, retarget those patches to `validation.workers.retainFacts` (same assertions) and delete the delegate. The transitional public `Validation.workers` (`scopes`, `revoke`, `track`) becomes private.
 - `RuntimeHost` is still unchanged here: Controller wires `check`, `validateCheckAction` and `captureConsumedCheckAuthority` to the module.
 
 **Acceptance criteria:**

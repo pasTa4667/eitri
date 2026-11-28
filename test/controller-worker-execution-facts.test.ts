@@ -654,8 +654,8 @@ for (const timing of ['before-close', 'during-close', 'abandoned'] as const)
     if (!closing) {
       await f.parked(id);
       await until(
-        async () => Reflect.get(f.controller, 'workerDrains').size,
-        (n) => n === 0,
+        async () => Reflect.get(f.controller, 'validation').drainState().busy,
+        (busy) => !busy,
       );
       closing = assert.rejects(f.controller.close(), /worker-close-failed/);
     }
