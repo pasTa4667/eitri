@@ -98,7 +98,7 @@ T0 baseline + test layout + architecture test
 - [x] C1a: Docker client seam and CLI adapter, with adapter tests
 - [x] C1b: Migrate test fakes from `PATH`/`Reflect` patches to the in-memory adapter
 - [x] C2: Extract the observation protocol as a pure module
-- [ ] C3: Extract the run journal
+- [x] C3: Extract the run journal
 - [ ] C4: Design the narrowed validator interface (design-it-twice, user review)
 - [ ] C5a: Implement the interface; migrate the Validation module and prototypes
 - [ ] C5b: Migrate tests; delete the old entry points

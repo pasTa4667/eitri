@@ -1,6 +1,6 @@
 // Deterministic ustar/pax archive for the COPY-only Docker build context, bounded by the context limit.
 import { fail } from '../../domain.ts';
-import { limits } from './limits.ts';
+import { limits } from './configuration.ts';
 
 export function tar(files: { path: string; bytes: Buffer; directory?: boolean }[]): Buffer {
   const chunks: Buffer[] = [];

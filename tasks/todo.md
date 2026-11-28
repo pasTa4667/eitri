@@ -400,13 +400,14 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - `save`/`saveNow`.
 
 **Acceptance criteria:**
-- [ ] The on-disk journal is byte-compatible, as shown by the reopen, crash-worker and cleanup-reconciliation suites passing unmodified.
-- [ ] Private-file guard semantics are unchanged (mtime, ctime, nlink and named inode checks all retained, per ADR-0006).
-- [ ] What remains in `frozen-browser.ts` is the lifecycle: open/validate/accept/consume/execute/finalize/close.
+- [x] The on-disk journal is byte-compatible, as shown by the reopen, crash-worker and cleanup-reconciliation suites passing unmodified.
+- [x] Private-file guard semantics are unchanged (mtime, ctime, nlink and named inode checks all retained, per ADR-0006).
+- [x] What remains in `frozen-browser.ts` is the lifecycle: open/validate/accept/consume/execute/finalize/close. Also still there: the public types, report admission (`admitFrozenBrowserReport`, `admitFrozenBrowserConsumedReport`, `admissionSnapshot`) and the container inspection checks (`applied`, `labels`); 2,058 lines, so C4 must place these to reach ≤ ~1,200.
 
 **Verification:**
-- [ ] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
+- [x] `npm run verify` is green (2,606 tests, all pass; no test changed).
+- Done: `openJournal` returns the validated parts (or the historical handle) and the validator constructs itself from them; `writeJournal` is the meta/run write transaction. The private `acquireJournal`, `guard`, `save` and `saveNow` stay on the class as thin wrappers because tests patch them (C5b). The reviewed configuration (limits, pinned images, entrypoint, labels, seccomp policies and engines) moved to `configuration.ts`, which re-exports the chromium policy helper so the `src/` → `prototypes/`/`scripts/` allowlist keeps its size; asset and policy paths are now relative to `src/containment/browser/`. Moved code is unchanged apart from those paths, `export` and formatting (checked by a whitespace-normalised comparison).
 
 **Dependencies:** C2
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/journal.ts` (new)

@@ -10,7 +10,7 @@ import {
   admitApplicationResult,
 } from '../../../scripts/profile-reconciliation/application.mjs';
 import { isSandboxStatusVerified } from '../../../prototypes/chromium/sandbox-status.mjs';
-import { baseId, limits } from './limits.ts';
+import { baseId, limits } from './configuration.ts';
 import { array, exact, imageId, object, parseJson, same, string } from './values.ts';
 import type { Json, ObjectValue } from './values.ts';
 

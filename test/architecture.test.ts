@@ -19,13 +19,13 @@ const modules = [
 
 // Trusted policy that src/ still reads from prototypes/ and scripts/. Shrink it; never grow it.
 const outsideReferences = [
+  'src/containment/browser/configuration.ts -> prototypes/chromium/policy.mjs',
+  'src/containment/browser/configuration.ts -> prototypes/chromium/seccomp/docker-29.4.0.json',
+  'src/containment/browser/configuration.ts -> scripts/profile-reconciliation/seccomp/docker-29.8.2.json',
+  'src/containment/browser/journal.ts -> scripts/profile-reconciliation/',
   'src/containment/browser/observation.ts -> prototypes/chromium/sandbox-status.mjs',
   'src/containment/browser/observation.ts -> scripts/profile-reconciliation/application.mjs',
   'src/fixture-profile-name.ts -> scripts/profile-reconciliation/installed-inputs.json',
-  'src/frozen-browser.ts -> prototypes/chromium/policy.mjs',
-  'src/frozen-browser.ts -> prototypes/chromium/seccomp/docker-29.4.0.json',
-  'src/frozen-browser.ts -> scripts/profile-reconciliation/',
-  'src/frozen-browser.ts -> scripts/profile-reconciliation/seccomp/docker-29.8.2.json',
   'src/generated-candidate-policy.ts -> scripts/profile-reconciliation/installed-inputs.json',
 ];
 
