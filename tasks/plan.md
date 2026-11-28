@@ -88,7 +88,7 @@ T0 baseline + test layout + architecture test
 - [ ] **Checkpoint A** (automated gates verified; native smoke and human sign-off pending)
 
 ### Phase B: Active-work budget
-- [ ] B1: Design the action lease (design-it-twice, user review)
+- [x] B1: Design the action lease (design-it-twice, user review, ADR-0008)
 - [ ] B2: Extract the budget module (catalogue side) with interface tests
 - [ ] B3: Action lease in NativeCase and Validation; `RuntimeHost` down to 7 members
 - [ ] B4: Move deadline tests to the budget interface
