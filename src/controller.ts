@@ -3,8 +3,8 @@ import { WorkflowGate } from './workflow.ts';
 import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { NativeCase } from './native.ts';
+import { ActiveWorkBudget } from './budget/index.ts';
 import type { ModelRoute } from './native.ts';
 import { Validation, normalizeValidationOptions } from './validation/index.ts';
 import type {
@@ -28,7 +28,6 @@ export type {
 import { ArtifactStore } from './artifacts.ts';
 import {
   ControlError,
-  actionDeadlineAt,
   digest,
   fail,
   issueKey,
@@ -45,7 +44,6 @@ import type {
   Assessment,
   Case,
   Check,
-  CheckExecution,
   CheckCallbackResult,
   Issue,
   Receipt,
@@ -101,26 +99,36 @@ export class Controller {
   private sequence = 0;
   private allowance: number;
   private validation: Validation;
-  private completions = new WeakMap<
-    Action,
-    Pick<Case, 'epoch' | 'attempt' | 'status' | 'version'>
-  >();
+  private budget: ActiveWorkBudget;
 
   private constructor(directory: string, db: DatabaseSync, options: Options) {
     this.directory = directory;
     this.db = db;
     this.workflow = new WorkflowGate(db);
+    this.budget = new ActiveWorkBudget(
+      db,
+      { clock: () => this.clock() },
+      {
+        transaction: (work) => this.transaction(work),
+        getCase: (id) => this.get(id),
+        save: (c) => this.save(c),
+        attention: (c, reason) => this.attention(c, reason),
+        ready: (c) => c.native === 'ready' && this.validation.ready(c.id),
+        closing: () => this.closing,
+        starting: () => this.starting,
+        admitWorkflow: () => this.workflow.admit(),
+        retired: (action, c, uncertain, failed) =>
+          this.validation.actionFinished(action, c, uncertain, failed),
+        changed: () => this.changed(),
+        fault: (point, id) => this.options.fault?.(point, id),
+      },
+    );
     this.validation = new Validation(directory, db, options, {
       transaction: (work) => this.transaction(work),
       closing: () => this.closing,
       hasCases: () => !!this.db.prepare('SELECT id FROM cases LIMIT 1').get(),
       getCase: (id) => this.get(id),
-      actionRecord: (caseId, actionId) => {
-        const row = this.db
-          .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
-          .get(actionId, caseId);
-        return row ? String(row.value) : undefined;
-      },
+      actionRecord: (caseId, actionId) => this.budget.record(caseId, actionId),
       park: (id, reason) => {
         const c = this.get(id);
         if (c.status === 'terminal') {
@@ -133,8 +141,8 @@ export class Controller {
         this.save(c);
       },
       workerDrained: () => this.settleWorkflow(),
-      authorize: (id, action, signal) => this.checkAllowance(id, action, signal),
-      stop: (id, action, reason) => this.stopCheck(id, action, reason),
+      authorize: (id, action, signal) => this.budget.authorize(id, action, signal),
+      stop: (id, action, reason) => this.budget.stop(id, action, reason),
     });
     this.options = options;
     let last = 0;
@@ -303,17 +311,8 @@ export class Controller {
       .run(c.id, c.issueKey, JSON.stringify(c));
     this.validation.caseChanged(c);
   }
-  private charge(c: Case, now = this.clock()) {
-    if (c.accountedAt !== null) {
-      const elapsed = Math.max(0, now - c.accountedAt);
-      const cost = Math.min(c.remainingMs, elapsed);
-      c.remainingMs -= cost;
-      c.usedMs += cost;
-      c.accountedAt = now;
-    }
-  }
   private attention(c: Case, reason: string) {
-    this.charge(c);
+    this.budget.charge(c);
     c.accountedAt = null;
     c.status = 'needs-attention';
     c.reason = reason;
@@ -547,17 +546,17 @@ export class Controller {
           this.options.providerForCase(id),
           {
             current: () => this.get(id),
-            admit: (kind, limit) => this.admitAction(id, kind, limit),
-            permit: (action) => this.permitAction(id, action),
-            remaining: (action) => this.actionAllowance(id, action).remainingMs,
-            mayRecordCompletion: (action) => this.mayRecordCompletion(action),
+            admit: (kind, limit) => this.budget.admit(id, kind, limit),
+            permit: (action) => this.budget.permit(id, action),
+            remaining: (action) => this.budget.allowance(id, action).remainingMs,
+            mayRecordCompletion: (action) => this.budget.confirmed(action),
             wakeup: (delay, callback) => {
               if (this.options.actionWakeup) return this.options.actionWakeup(delay, callback);
               const timer = setTimeout(callback, delay);
               return () => clearTimeout(timer);
             },
-            finish: (action, uncertain, failed) => this.finishAction(action, uncertain, failed),
-            receipt: (action) => this.actionReceipt(action),
+            finish: (action, uncertain, failed) => this.budget.finish(action, uncertain, failed),
+            receipt: (action) => this.budget.receipt(action),
             assess: (action, assessment, checks) => this.assess(id, action, assessment, checks),
             checkpoint: (action, check) => this.checkpoint(id, action, check),
             probe: (signal) =>
@@ -612,159 +611,8 @@ export class Controller {
       this.db.prepare('DELETE FROM deliveries WHERE id=?').run(String(row.id));
     }
   }
-  private admitAction(id: string, kind: 'model' | 'tool', maxMs: number): Action {
-    if (this.closing || this.starting) fail('dispatch-disabled');
-    this.workflow.admit();
-    return this.transaction(() => {
-      const c = this.get(id);
-      const now = this.clock();
-      this.charge(c, now);
-      if (
-        c.status !== 'running' ||
-        c.native !== 'ready' ||
-        !this.validation.ready(id) ||
-        c.remainingMs <= 0
-      )
-        fail('dispatch-denied');
-      if (this.db.prepare('SELECT id FROM actions WHERE case_id=?').get(id))
-        fail('action-already-running');
-      const action: Action = {
-        id: randomUUID(),
-        caseId: id,
-        epoch: c.epoch,
-        kind,
-        startedAt: now,
-        limitMs: Math.min(maxMs, c.remainingMs),
-        usedAtStart: c.usedMs,
-      };
-      if (
-        !Number.isSafeInteger(maxMs) ||
-        maxMs < 1 ||
-        maxMs > (kind === 'model' ? 120_000 : 60_000)
-      )
-        fail('invalid-action-state');
-      actionDeadlineAt(action);
-      this.save(c);
-      this.db
-        .prepare('INSERT INTO actions VALUES (?,?,?)')
-        .run(action.id, id, JSON.stringify(action));
-      return action;
-    });
-  }
-  private authenticatedAction(id: string, action: Action): Case | undefined {
-    const c = this.get(id);
-    const row = this.db
-      .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
-      .get(action.id, id);
-    if (action.caseId !== id || !row || !isDeepStrictEqual(action, JSON.parse(String(row.value))))
-      return undefined;
-    return c;
-  }
-  private actionAllowance(id: string, action: Action) {
-    if (this.closing || this.starting) fail('check-dispatch-denied');
-    const c = this.authenticatedAction(id, action);
-    if (
-      !c ||
-      c.epoch !== action.epoch ||
-      !['running', 'pause-requested'].includes(c.status) ||
-      c.native !== 'ready' ||
-      !this.validation.ready(id)
-    )
-      return fail('check-dispatch-denied');
-    const deadlineAt = actionDeadlineAt(action);
-    const now = this.clock();
-    this.charge(c, now);
-    this.save(c);
-    return { c, deadlineAt, remainingMs: Math.max(0, Math.min(c.remainingMs, deadlineAt - now)) };
-  }
-  private permitAction(id: string, action: Action | undefined) {
-    const admitted = action ?? fail('dispatch-disabled');
-    const { c, remainingMs } = this.actionAllowance(id, admitted);
-    if (c.status !== 'running' || remainingMs <= 0) fail('dispatch-denied');
-  }
-  private checkAllowance(id: string, action: Action, signal?: AbortSignal) {
-    if (action.kind !== 'tool') fail('check-dispatch-denied');
-    const allowance = this.actionAllowance(id, action);
-    if (allowance.remainingMs <= 0) fail('check-allowance-exhausted');
-    if (signal?.aborted) fail('check-cancelled');
-    return allowance;
-  }
-  private confirmCompletion(action: Action, c: Case) {
-    if (c.epoch !== action.epoch)
-      this.completions.set(action, {
-        epoch: c.epoch,
-        attempt: c.attempt,
-        status: c.status,
-        version: c.version,
-      });
-  }
-  private mayRecordCompletion(action: Action): boolean {
-    const completion = this.completions.get(action);
-    if (!completion || this.closing) return false;
-    const c = this.authenticatedAction(action.caseId, action);
-    return (
-      !!c &&
-      c.epoch === completion.epoch &&
-      c.attempt === completion.attempt &&
-      c.status === completion.status &&
-      c.version === completion.version
-    );
-  }
-  private stopCheck(id: string, action: Action, reason: string): CheckExecution {
-    if (this.closing) return { type: 'uncertain' };
-    const stopped = this.transaction(() => {
-      const c = this.authenticatedAction(id, action);
-      if (!c || c.epoch !== action.epoch || !['running', 'pause-requested'].includes(c.status))
-        return;
-      if (c.status === 'pause-requested') {
-        this.charge(c);
-        c.reason = reason;
-        c.version++;
-      } else this.attention(c, reason);
-      this.save(c);
-      return c;
-    });
-    if (stopped) {
-      this.confirmCompletion(action, stopped);
-      this.changed();
-      this.options.fault?.('after-check-stop', id);
-    }
-    return { type: 'uncertain' };
-  }
-  private finishAction(
-    action: Action,
-    uncertain: boolean,
-    failed: boolean | 'sign-in-required' = false,
-  ) {
-    const expired = this.transaction(() => {
-      const c = this.authenticatedAction(action.caseId, action);
-      if (!c) return;
-      const current = c.epoch === action.epoch;
-      let expired = false;
-      if (current) {
-        const now = this.clock();
-        this.charge(c, now);
-        expired = c.remainingMs <= 0 || now >= actionDeadlineAt(action);
-      }
-      if ((uncertain || expired) && c.status === 'running' && current)
-        this.attention(c, `${action.kind}-action-timed-out`);
-      else if (failed && c.status === 'running' && c.epoch === action.epoch)
-        this.attention(c, failed === 'sign-in-required' ? failed : `${action.kind}-action-failed`);
-      if (current) this.save(c);
-      this.validation.actionFinished(action, c, uncertain, failed);
-      this.db.prepare('DELETE FROM actions WHERE id=?').run(action.id);
-      return expired;
-    });
-    this.completions.delete(action);
-    if (expired && !uncertain && !failed) fail('action-timed-out');
-  }
-  private actionReceipt(action: Action) {
-    this.changed();
-    this.options.fault?.(`after-${action.kind}-action-receipt`, action.caseId);
-  }
   private checkpoint(id: string, action: Action, check: Check) {
-    const committed = this.transaction(() => {
-      const { c } = this.checkAllowance(id, action);
+    this.budget.transition(id, action, (c) => {
       if (check.actionId !== action.id || check.caseId !== id) fail('checkpoint-control-changed');
       if (!['running', 'pause-requested'].includes(c.status)) fail('checkpoint-control-changed');
       if (check.kind === 'baseline') {
@@ -789,10 +637,7 @@ export class Controller {
           c.version++;
         }
       }
-      this.save(c);
-      return c;
     });
-    this.confirmCompletion(action, committed);
   }
   private async assess(id: string, action: Action, a: Assessment, checks: Check[]) {
     let protectedSuite = false;
@@ -803,8 +648,7 @@ export class Controller {
       if (a.phase === 'implementation' || a.phase === 'testing')
         protectedSuite = await native.testingSuite(a.evidenceIds);
     }
-    const committed = this.transaction(() => {
-      const { c } = this.checkAllowance(id, action);
+    this.budget.transition(id, action, (c) => {
       if (
         c.status !== 'running' ||
         c.phase !== a.phase ||
@@ -875,10 +719,7 @@ export class Controller {
           c.version++;
         }
       }
-      this.save(c);
-      return c;
     });
-    this.confirmCompletion(action, committed);
     this.changed();
   }
   private settleWorkflow() {
@@ -891,7 +732,7 @@ export class Controller {
           !workers.busy &&
           !workers.drainFailed &&
           !this.nativeDrainFailed &&
-          !this.db.prepare('SELECT id FROM actions LIMIT 1').get(),
+          !this.budget.busy(),
       )
     )
       this.changed();
@@ -964,7 +805,7 @@ export class Controller {
       this.transaction(() => {
         const latest = this.get(id);
         if (latest.epoch !== epoch) return;
-        this.charge(latest);
+        this.budget.charge(latest);
         if (latest.status === 'pause-requested') {
           latest.status = 'paused';
           latest.accountedAt = null;
@@ -991,13 +832,13 @@ export class Controller {
         const c = this.get(id);
         if (c.epoch !== epoch) return;
         if (c.status === 'pause-requested') {
-          this.charge(c);
+          this.budget.charge(c);
           c.status = 'paused';
           c.accountedAt = null;
           c.version++;
           c.epoch++;
         } else if (c.status === 'running' && !this.workflow.running) {
-          this.charge(c);
+          this.budget.charge(c);
           c.status = 'queued';
           c.accountedAt = null;
           c.version++;
@@ -1036,37 +877,9 @@ export class Controller {
         await this.provision(c.id);
         await this.validation.recover(c.id);
         c = this.get(c.id);
-        const actionRow = this.db.prepare('SELECT value FROM actions WHERE case_id=?').get(c.id);
         this.transaction(() => {
           c = this.get(c.id);
-          if (actionRow) {
-            const action: Action = JSON.parse(String(actionRow.value));
-            if (
-              !action ||
-              !uuid(action.id) ||
-              action.caseId !== c.id ||
-              !['model', 'tool'].includes(action.kind) ||
-              ![action.limitMs, action.startedAt, action.epoch, action.usedAtStart].every(
-                (n) => Number.isSafeInteger(n) && n >= 0,
-              ) ||
-              action.limitMs < 1 ||
-              action.limitMs > (action.kind === 'model' ? 120_000 : 60_000) ||
-              action.epoch > c.epoch ||
-              action.usedAtStart > c.usedMs
-            )
-              fail('invalid-action-state');
-            actionDeadlineAt(action);
-            const cost = Math.min(
-              c.remainingMs,
-              Math.max(0, action.limitMs - (c.usedMs - action.usedAtStart)),
-            );
-            c.remainingMs -= cost;
-            c.usedMs += cost;
-            c.accountedAt = null;
-            if (action.kind === 'tool' && c.status === 'running')
-              this.attention(c, 'interrupted-tool-effect-uncertain');
-            this.db.prepare('DELETE FROM actions WHERE case_id=?').run(c.id);
-          } else if (c.status === 'running' || c.status === 'pause-requested') this.charge(c);
+          this.budget.recover(c);
           if (c.status === 'pause-requested') {
             c.status = 'paused';
             c.version++;
