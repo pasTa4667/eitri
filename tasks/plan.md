@@ -85,7 +85,7 @@ T0 baseline + test layout + architecture test
 - [x] A5b: Extract check dispatch and candidate revision selection
 - [x] A6: NativeCase uses the Validation module; `RuntimeHost` loses 3 members
 - [x] A7: Tests at the Validation interface; replace past-interface tests
-- [ ] **Checkpoint A** (human review)
+- [ ] **Checkpoint A** (automated gates verified; native smoke and human sign-off pending)
 
 ### Phase B: Active-work budget
 - [ ] B1: Design the action lease (design-it-twice, user review)

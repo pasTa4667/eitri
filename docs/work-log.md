@@ -1605,10 +1605,42 @@ Only three new implementation/test files, the contained-build contract and this 
 ## Architecture refactor — baseline (T0)
 
 - [x] T0: module test layout, architecture test, recorded baseline.
-- [ ] Phase A (Validation module), Phase B (active-work budget), Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
+- [x] Phase A implementation (A1–A7); automated checkpoint verification is recorded below.
+- [ ] Checkpoint A native smoke, human sign-off and merge; Phase B (active-work budget) and Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
 
 A behaviour-preserving refactor of the TypeScript controller. Persisted formats, security boundaries and live gates stay unchanged; the evidence trail is light (one commit per task, one entry per checkpoint).
 
 Baseline on `main` @ `23f6c86`: `npm test` runs **2,550 tests, 2,549 pass, 1 cancelled** in 8m28s. The cancelled test is a load timeout at `test/pi-native-repair-diagnostics.test.mjs:65` (30 s limit under full-suite load); the file passes alone (9/9 in 50 s). Sizes: `src/controller.ts` 2,855 lines, `src/frozen-browser.ts` 3,660, `src/native.ts` 1,033 (`RuntimeHost`: 17 members).
 
 T0 makes `npm test` also collect `test/{validation,budget,containment}/**/*.test.ts` (Node's own glob, still excluding `test/integration/`) and adds `test/architecture.test.ts`: modules under `src/validation`, `src/budget` and `src/containment/browser` may only be imported through their `index.ts` (except by their own test folders), and the current `src/` references into `prototypes/` and `scripts/` are frozen as an allowlist. Both rules were checked to fail on a deliberate violation.
+
+## Architecture refactor — Checkpoint A automated verification (2026-11-28)
+
+A1–A7 are already committed through `df28ecc` on `refactor/validation-module`. This continuation verifies the next checkpoint, not Phase B. No runtime code, test assertions, thresholds, persisted formats or dependencies are changed. ADR-0007 now describes the implemented constructor/open lifecycle, ports and retained not-configured branch rather than its design-stage shorthand.
+
+### Verification
+
+- **Default verification:** `npm run verify:all` passes TypeScript lint/format/type/syntax checks, then runs **2,559 Node tests: 2,558 pass, 0 fail, 1 cancelled**, in 492 s. The cancellation is the documented load-sensitive 30 s timeout at `test/pi-native-repair-diagnostics.test.mjs:65` (worker-acceptance). The command exits 1, not a clean all-in-one pass. An isolated rerun passes **9/9** in 49.8 s, including that case in 11.2 s. This uses the plan's existing exception; no timeout is raised and no test is skipped. The remaining Rust commands (`lint:rust`, `format:check:rust`, `test:operator`) then pass separately: **36/36 tests**. Existing dependency future-incompatibility warnings remain.
+- **Count reconciliation:** baseline 2,550 + two architecture tests + seven Validation interface tests = **2,559**, with no removals. The retained assertion/seam migration table is in `docs/testing.md`.
+- **Actual Docker:** `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1 test/integration/frozen-browser.test.ts test/integration/controller-consumed-report-handoff.test.ts test/integration/pi-native-check.test.mjs` passes **28/28** in 310 s, with zero failures/cancellations/skips. This includes exact consumed reports/PNG reopen, containment observations, cancellation, watchdog deadlines, crash/no-replay and synthetic native-probe success/failure paths. The deliberate lost-build case retains unresolved ownership accounting as designed; no broad cleanup/prune is attempted. The existing pinned base image is used, not refreshed.
+- **Mutation checks:** in an isolated detached worktree, break the unconfigured stop reason, invert the simulated verdict, and omit selected-source recovery. All three corresponding interface tests fail for the intended assertions; restoring the source makes all three pass. The clean worktree is then removed; the phase checkout is never mutated.
+- **Scripted runtime smoke:** launch `src/main.ts` (the `npm start` entrypoint) in a fresh private data directory, use its private capability without logging it, Start the workflow, then Check now over HTTP. Both `profile-name` and `cart-total` settle in **triage / needs-attention / assessment-required**, with native stores ready. Graceful SIGTERM exits 0. This is not a visual/native click-through.
+- **Structure:** Controller is **1,326 lines**, NativeCase **848**, frozen browser unchanged at **3,660**; `RuntimeHost` has **14 members**. No test patches `Controller.prototype`. AST-normalized comparisons show the extracted pure helper bodies unchanged; dispatch/source/record and close-path review preserves authority checks, fault ordering, transaction ownership and serial queues.
+
+Logs and exit statuses are retained under `.audit/checkpoint-a/` (`verify-all`, `repair-diagnostics`, `rust`, `docker`, `mutation-red`, `mutation-green`, `smoke`). The sibling demonstration checkout remains clean. No real credentials, hosted services, genuine inference, image refresh, publication, merge, deployment or production activation occurs.
+
+### Five-axis author review (`/skill:review`)
+
+Scope: `23f6c86..df28ecc`, plus this checkpoint's documentation. **No unresolved Critical or Important finding.**
+
+| Axis | Result |
+| --- | --- |
+| Correctness | Extraction matches the Phase A plan; existing reopen/crash/evidence and action-authority checks pass, with the known load-flake handled explicitly above. New interface tests are mutation-checked. |
+| Readability | Validation concerns are grouped by responsibility; ADR-0007's API/lifecycle description is corrected to match the code. |
+| Architecture | One enforced module entry point; shared catalogue connection and caller-owned transactions preserved. Controller orchestrates; NativeCase persists guarded evidence. Budget and browser redesigns remain out of scope. |
+| Security | Authority rechecks and independently pinned consumed evidence remain intact; SQL stays parameterized, persisted identities and ownership/cleanup boundaries are retained. No new trust seam reachable from model input. |
+| Performance | No new scan, dependency or unbounded loop identified in the extraction. Existing serial queues and output/execution bounds remain; no performance improvement or benchmark claim. |
+
+**Suggestion (non-blocking):** `src/validation/validation.ts:321,330` exposes `serial` and `parkWorkspace` publicly even though only the class uses them. Marking these helpers `private` would keep accidental callers from expanding the module contract. No cleanup is folded into this verification-only continuation.
+
+**Checkpoint remains a human gate:** native operator Start → Check now smoke, human sign-off and merge are still pending. Automated HTTP and Rust UI/client tests do not substitute for that observation. Stop here; do not start B1.

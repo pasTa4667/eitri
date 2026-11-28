@@ -211,14 +211,16 @@ It is constructed with the `DatabaseSync` and a case lookup, and never begins it
 **Scope:** M
 
 ### ◆ Checkpoint A: Validation module complete
-- [ ] `npm run verify:all` is green. The test count matches baseline plus new tests minus the documented removals.
-- [ ] Docker integration (operator-run, OrbStack), `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test` against:
+- [x] `npm run verify:all` gates verified under the documented known-flake exception: 2,559 Node tests (2,558 pass, one 30 s cancellation at `pi-native-repair-diagnostics.test.mjs:65`); that file passes 9/9 alone. The command exits 1 at that cancellation, so the remaining Rust lint/format/test commands were run separately and pass (36 tests). Count: baseline 2,550 + two architecture tests + seven Validation interface tests; no removals.
+- [x] Docker integration (OrbStack), `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1` against the following files: **28/28 pass**, no skips or cancellations.
   - `test/integration/frozen-browser.test.ts`
   - `test/integration/controller-consumed-report-handoff.test.ts`
   - `test/integration/pi-native-check.test.mjs`
-- [ ] Manual smoke: `EITRI_DATA_DIR=$(mktemp -d) npm start` plus `npm run operator`. Start the workflow, then Check now. The scripted sessions reach the same states as on `main`.
-- [ ] `controller.ts` is ≤ ~1,500 lines, and `RuntimeHost` has 14 members.
-- [ ] `docs/work-log.md` entry with counts. Merge `refactor/validation-module` after your review.
+- [ ] Manual native smoke: `EITRI_DATA_DIR=$(mktemp -d) npm start` plus `npm run operator`. Start the workflow, then Check now. The scripted sessions reach the same states as on `main`.
+  - Automated HTTP smoke of the same `src/main.ts` entrypoint passes in a fresh private data directory: Start → Check now → both synthetic cases reach triage / needs-attention / assessment-required. This does not replace clicking the native operator.
+- [x] `controller.ts` is 1,326 lines (≤ ~1,500), and `RuntimeHost` has 14 members.
+- [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-a/`.
+- [ ] Human checkpoint sign-off and merge of `refactor/validation-module`; Phase B has not started.
 
 ---
 

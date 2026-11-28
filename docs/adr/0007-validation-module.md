@@ -14,26 +14,28 @@ The move is behaviour-preserving. See the [refactor plan](../../tasks/plan.md).
 
 ## Interface
 
-`openValidation({ db, options, ports })`:
+The design-stage shorthand `openValidation({ db, options, ports })` is implemented as `normalizeValidationOptions(options)` before storage is touched, followed by `new Validation(directory, db, options, ports)` and `await validation.open()`. This keeps option-error ordering and Controller's ownership of storage opening unchanged.
 
 - **`db`** is the shared catalogue connection. The module never begins its own transaction, so admission stays atomic (ADR-0004).
 - **`options`** passes through the existing `offlineWorkspace`, `offlineWorkerJournal`, `offlineWorkerAcceptance`, `offlineWorkerConsumption`, `check` and `fault` unchanged. Their validation moves into the module.
 - **`ports`** are the narrow, Controller-owned capabilities:
   - `transaction`: Controller's runner.
-  - `authorize(action, signal)`: today's `checkAllowance`. It returns the case, deadline and remaining allowance. Phase B replaces it with an action lease.
-  - `stop(action, reason)`: the check-stop session transition.
+  - `authorize(caseId, action, signal)`: today's `checkAllowance`. It returns the case, deadline and remaining allowance. Phase B replaces it with an action lease.
+  - `stop(caseId, action, reason)`: the check-stop session transition.
   - `park(caseId, reason)`: the workspace-park session transition.
+  - `closing()`, `getCase(id)`, `hasCases()` and `actionRecord(caseId, actionId)`: read-only access to Controller lifecycle and catalogue state; no separate catalogue connection.
+  - `workerDrained()`: asks Controller to re-evaluate workflow settlement after a worker scope drains.
 
 Controller uses:
 
 - `planWorkspace(caseId)`, inside the admission transaction;
 - `provision(caseId)`, `ready(caseId)` and `recover(caseId)`;
-- `actionFinished(action, outcome)`, inside `finishAction`'s transaction;
+- `actionFinished(action, c, uncertain, failed)`, inside `finishAction`'s transaction;
 - `caseChanged(c)`, which revokes stale worker scopes;
-- `drainState()` and `close()`;
+- `drainState()`, and the ordered shutdown steps `revokeWorkers()`, `drain()` and `close()`;
 - the four worker-journal inspections, which Controller keeps as one-line delegates.
 
-NativeCase calls `runCheck(action, kind, signal)`. The result is one of:
+NativeCase calls a case-bound `runCheck(action, kind, signal)` adapter, which delegates to `Validation.runCheck(caseId, action, kind, signal)`. The result is one of:
 
 - evidence already admitted and ready to persist: the stored check, its outputs, and a `guard()` that re-checks authority before each persistence step;
 - a stopped execution;
@@ -41,7 +43,7 @@ NativeCase calls `runCheck(action, kind, signal)`. The result is one of:
 
 NativeCase persists the evidence into its Pi Durable document, then calls `host.checkpoint`. Reading evidence back uses the pure functions `readmitStoredCheck` and `protectedTestingSuite`.
 
-These stay internal: the workspace serial queue, worker scopes, candidate revision selection, conversion into stored checks, and the not-configured executor. An unset `check` becomes an adapter that stops with `validation-not-configured`, instead of a branch in dispatch.
+The workspace serial queue, worker scopes, candidate revision selection and conversion into stored checks belong to Validation. An unset `check` retains the existing dispatch branch that stops with `validation-not-configured`; no separate not-configured adapter was needed.
 
 ## Constraints
 
