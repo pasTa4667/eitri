@@ -22,6 +22,19 @@
 
 The five removed default test files passed **75 tests before deletion**; this is removal of obsolete contracts, not a fix for failing tests. The removed Docker audit is not newly rerun. Historical evidence and design documents remain, with retired entry points labeled. Git retains the removed implementation if historical reproduction is necessary. No actual credentials, case stores, artifacts, images or containers are deleted by this cleanup.
 
+### Validation module (refactor Phase A): retargeted past-interface tests
+
+No test or assertion is deleted. These tests reached members that moved into `src/validation/`, so their patches now target the module, and each keeps its assertions. `test/validation/validation.test.ts` adds interface tests that use only `src/validation/index.ts`.
+
+| Old seam | Tests | Replacement |
+| --- | --- | --- |
+| `Controller.prototype.dispatchCheck` patch | `pi-native-repair-diagnostics` (native-settlement) | Patches `Validation.prototype.runCheck` instead, with the same diagnostics and case assertions. The repair prototype keeps its check adapter private, so the fault is injected at the Validation interface rather than inside the adapter. |
+| `Controller` `retainWorkerExecutionFacts` (on the prototype or an instance) | `controller-consumed-report-handoff-failures`, `controller-worker-execution-facts`, `controller-worker-admission-retention`, `controller-worker-admission-crash-worker` | Patches the controller's `validation.workers.retainFacts`. |
+| `Controller.prototype.selectActionSource` | `controller-worker-consumed-history` | Mocks the controller's `validation.sources.select`. |
+| `RuntimeHost.check`, `validateCheckAction`, `captureConsumedCheckAuthority` | `action-deadline`, `native-consumed-check-authority`, `helpers/action-deadline-invalid-clock`, `artifact-resources` | Calls `Validation.runCheck` and the dispatch authority directly. A stopped check is now `{ type: 'stopped', execution: { type: 'uncertain' } }`. |
+| `RuntimeHost.captureConsumedCheckAuthority` absent (optional member) | `validation/native-consumed-check` | That member no longer exists. Withdrawn authority (`consumed-check-authority-unavailable`) blocks consumed evidence, and a simulated check can still be recorded. |
+| `NativeCase.prototype.recordCheck`, `recordConsumedBrowserCheck` | `action-deadline`, `controller-consumed-report-handoff-failures`, `validation/native-consumed-check` | Mocks wrap `NativeCase.prototype.publish`. The fixture converts through the module's evidence functions. A recorded result is asserted as `simulated === false`. |
+
 ## Deliberately retained
 
 Names such as `prototype`, `fixture` and `scripted` do not establish obsolescence. The current app still uses the scripted controller and protected fixture recipe while production wiring is pending. Some application modules import shared policy code from `prototypes/`.

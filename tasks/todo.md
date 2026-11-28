@@ -188,6 +188,7 @@ It is constructed with the `DatabaseSync` and a case lookup, and never begins it
 **Description:**
 - Add `test/validation/validation.test.ts`, driving the module only through `index.ts`. Use a temp catalogue SQLite (schema helper), a real temp `WorkspaceStore`, a fake authority/stop/park port, a scripted check adapter, and the existing Docker transcript fake for the consumed-browser path.
 - Replace the `Controller.prototype.dispatchCheck` patch in `test/pi-native-repair-diagnostics.test.mjs` with a fault in the check adapter.
+  - Done differently: the repair prototype keeps its check adapter private and offers no fault hook, so the fault is injected at the Validation interface (`Validation.prototype.runCheck`) instead. Recorded in `docs/testing.md`.
 - Where a controller-level test only exercised validation internals, migrate it, recording a removal-table row in `docs/testing.md`.
 
 **Acceptance criteria:**
