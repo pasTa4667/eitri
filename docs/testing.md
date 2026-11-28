@@ -35,6 +35,17 @@ No test or assertion is deleted. These tests reached members that moved into `sr
 | `RuntimeHost.captureConsumedCheckAuthority` absent (optional member) | `validation/native-consumed-check` | That member no longer exists. Withdrawn authority (`consumed-check-authority-unavailable`) blocks consumed evidence, and a simulated check can still be recorded. |
 | `NativeCase.prototype.recordCheck`, `recordConsumedBrowserCheck` | `action-deadline`, `controller-consumed-report-handoff-failures`, `validation/native-consumed-check` | Mocks wrap `NativeCase.prototype.publish`. The fixture converts through the module's evidence functions. A recorded result is asserted as `simulated === false`. |
 
+### Active-work budget (refactor Phase B): retargeted past-interface tests
+
+These tests reached the seven `RuntimeHost` members that became the action lease (ADR-0008). `test/budget/budget.test.ts` adds interface tests that use only `src/budget/index.ts`.
+
+| Old seam | Tests | Replacement |
+| --- | --- | --- |
+| `RuntimeHost.admit`, `permit`, `finish`, `mayRecordCompletion` wrapped through a `NativeCase.prototype.metadata` patch | `action-deadline` (queued action-result, final retirement sample, admission sample, provider permission, field mismatch) | The `leases()` helper wraps the same lease member returned by `ActiveWorkBudget.prototype.lease`, with the same assertions. The admission sample reads the case row instead of `host.current()`. |
+| `RuntimeHost.remaining` | `action-deadline` (field mismatch) | `budget.authorize` on the same action: the same `check-dispatch-denied` before any charge. `lease.check()` is not used because it would abort the in-flight check the test later releases. |
+| `RuntimeHost` fake members `admit` … `receipt` | `artifact-resources`, `validation/native-consumed-check` | Removed from the fakes; `NativeCase.open` receives a `{ lease: unexpected }` budget instead. |
+| `ActiveWorkBudget.permit(caseId, undefined)` → `dispatch-disabled` (added in B2) | `budget/budget` | A provider request outside any lease is now refused by NativeCase's provider wrapper (`scope.getStore() ?? fail('dispatch-disabled')`) before the budget is reached; the budget only sees leased actions. |
+
 ## Deliberately retained
 
 Names such as `prototype`, `fixture` and `scripted` do not establish obsolescence. The current app still uses the scripted controller and protected fixture recipe while production wiring is pending. Some application modules import shared policy code from `prototypes/`.

@@ -1,6 +1,6 @@
 // Drives the active-work budget through src/budget/index.ts only: a temp catalogue SQLite
-// with the controller schema, a fake clock, and fake Controller ports that mirror the
-// Controller transitions the budget asks for.
+// with the controller schema, a fake clock, scripted wakeups, and fake Controller ports
+// that mirror the Controller transitions the budget asks for.
 import type { TestContext } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,6 +34,8 @@ export async function harness(t: TestContext) {
   const state = { now: 1000, closing: false, starting: false, workflow: true, ready: true };
   const retired: { actionId: string; uncertain: boolean; failed: unknown }[] = [];
   const faults: string[] = [];
+  // Scripted wakeups: nothing fires unless the test delivers it.
+  const wakes: { delay: number; callback: () => void; cancelled: boolean }[] = [];
   let changes = 0;
   const transaction = <T>(work: () => T): T => {
     db.exec('BEGIN IMMEDIATE');
@@ -57,7 +59,16 @@ export async function harness(t: TestContext) {
   };
   const budget: ActiveWorkBudget = new ActiveWorkBudget(
     db,
-    { clock: () => state.now },
+    {
+      clock: () => state.now,
+      wakeup: (delay, callback) => {
+        const wake = { delay, callback, cancelled: false };
+        wakes.push(wake);
+        return () => {
+          wake.cancelled = true;
+        };
+      },
+    },
     {
       transaction,
       getCase,
@@ -98,6 +109,7 @@ export async function harness(t: TestContext) {
     state,
     retired,
     faults,
+    wakes,
     get changes() {
       return changes;
     },

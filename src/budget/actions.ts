@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { actionDeadlineAt, fail, uuid } from '../domain.ts';
 import type { Action, Case, CheckExecution } from '../domain.ts';
+import { abortable, actionLifetime } from './lease.ts';
+import type { ActionLease, Wakeup } from './lease.ts';
 
 // Controller-owned case store and lifecycle (ADR-0008). Every call runs on Controller
 // state; the budget never begins a SQLite transaction except through transaction().
@@ -28,6 +30,8 @@ export type BudgetPorts = Readonly<{
 export type BudgetOptions = Readonly<{
   // The controller clock: validated, monotonic, safe-integer milliseconds.
   clock(): number;
+  // Arms a one-shot deadline wakeup; returns its cancel function.
+  wakeup: Wakeup;
 }>;
 
 export type ActionAllowance = Readonly<{ c: Case; deadlineAt: number; remainingMs: number }>;
@@ -37,6 +41,7 @@ export type ActionAllowance = Readonly<{ c: Case; deadlineAt: number; remainingM
 export class ActiveWorkBudget {
   private db: DatabaseSync;
   private clock: () => number;
+  private wakeup: Wakeup;
   private ports: BudgetPorts;
   private completions = new WeakMap<
     Action,
@@ -45,6 +50,7 @@ export class ActiveWorkBudget {
   constructor(db: DatabaseSync, options: BudgetOptions, ports: BudgetPorts) {
     this.db = db;
     this.clock = () => options.clock();
+    this.wakeup = (delay, callback) => options.wakeup(delay, callback);
     this.ports = ports;
   }
   // The only allowance arithmetic: charge time since accounting started.
@@ -68,7 +74,29 @@ export class ActiveWorkBudget {
       .get(actionId, caseId);
     return row ? String(row.value) : undefined;
   }
-  admit(id: string, kind: 'model' | 'tool', maxMs: number): Action {
+  // Admits one action for the case and returns the lease that holds it.
+  lease(id: string, kind: 'model' | 'tool', maxMs: number): ActionLease {
+    const action = this.admit(id, kind, maxMs);
+    const lifetime = actionLifetime({
+      remaining: () => this.allowance(id, action).remainingMs,
+      confirmed: () => this.confirmed(action),
+      wakeup: this.wakeup,
+    });
+    return {
+      action,
+      signal: lifetime.signal,
+      check: () => lifetime.check(),
+      abortable: (promise) => abortable(promise, lifetime.signal),
+      permit: () => this.permit(id, action),
+      confirmed: () => this.confirmed(action),
+      finish: (uncertain, failed) => this.finish(action, uncertain, failed),
+      release: () => {
+        lifetime.dispose();
+        this.receipt(action);
+      },
+    };
+  }
+  private admit(id: string, kind: 'model' | 'tool', maxMs: number): Action {
     if (this.ports.closing() || this.ports.starting()) fail('dispatch-disabled');
     this.ports.admitWorkflow();
     return this.ports.transaction(() => {
@@ -111,7 +139,7 @@ export class ActiveWorkBudget {
       return undefined;
     return c;
   }
-  allowance(id: string, action: Action): ActionAllowance {
+  private allowance(id: string, action: Action): ActionAllowance {
     if (this.ports.closing() || this.ports.starting()) fail('check-dispatch-denied');
     const c = this.authenticated(id, action);
     if (
@@ -127,9 +155,8 @@ export class ActiveWorkBudget {
     this.ports.save(c);
     return { c, deadlineAt, remainingMs: Math.max(0, Math.min(c.remainingMs, deadlineAt - now)) };
   }
-  permit(id: string, action: Action | undefined) {
-    const admitted = action ?? fail('dispatch-disabled');
-    const { c, remainingMs } = this.allowance(id, admitted);
+  private permit(id: string, action: Action) {
+    const { c, remainingMs } = this.allowance(id, action);
     if (c.status !== 'running' || remainingMs <= 0) fail('dispatch-denied');
   }
   // A live tool action's remaining check allowance (Validation's authority port).
@@ -162,7 +189,7 @@ export class ActiveWorkBudget {
       });
   }
   // The case is still exactly where this action's own confirmed transition left it.
-  confirmed(action: Action): boolean {
+  private confirmed(action: Action): boolean {
     const completion = this.completions.get(action);
     if (!completion || this.ports.closing()) return false;
     const c = this.authenticated(action.caseId, action);
@@ -196,7 +223,7 @@ export class ActiveWorkBudget {
     }
     return { type: 'uncertain' };
   }
-  finish(action: Action, uncertain: boolean, failed: boolean | 'sign-in-required' = false) {
+  private finish(action: Action, uncertain: boolean, failed: boolean | 'sign-in-required' = false) {
     const expired = this.ports.transaction(() => {
       const c = this.authenticated(action.caseId, action);
       if (!c) return;
@@ -222,7 +249,7 @@ export class ActiveWorkBudget {
     this.completions.delete(action);
     if (expired && !uncertain && !failed) fail('action-timed-out');
   }
-  receipt(action: Action) {
+  private receipt(action: Action) {
     this.ports.changed();
     this.ports.fault(`after-${action.kind}-action-receipt`, action.caseId);
   }

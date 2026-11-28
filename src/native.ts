@@ -44,6 +44,7 @@ import {
   readmitStoredCheck,
 } from './validation/index.ts';
 import type { CheckEvidence, CheckRun, StoredCheck } from './validation/index.ts';
+import type { ActionLease } from './budget/index.ts';
 
 export type ModelRoute = {
   provider: Provider;
@@ -57,18 +58,16 @@ export type ModelRoute = {
 
 // The Validation module, bound to this case (ADR-0007).
 export type CaseValidation = Readonly<{
-  runCheck(action: Action, kind: Check['kind'], signal: AbortSignal): Promise<CheckRun>;
+  runCheck(lease: ActionLease, kind: Check['kind']): Promise<CheckRun>;
+}>;
+
+// The active-work budget, bound to this case (ADR-0008).
+export type CaseBudget = Readonly<{
+  lease(kind: 'model' | 'tool', maxMs: number): ActionLease;
 }>;
 
 export type RuntimeHost = {
   current(): Case;
-  admit(kind: 'model' | 'tool', limit: number): Action;
-  permit(action: Action | undefined): void;
-  remaining(action: Action): number;
-  mayRecordCompletion(action: Action): boolean;
-  wakeup(delayMs: number, callback: () => void): () => void;
-  finish(action: Action, uncertain: boolean, failed?: boolean | 'sign-in-required'): void;
-  receipt(action: Action): void;
   assess(action: Action, assessment: Assessment, checks: Check[]): Promise<void>;
   checkpoint(action: Action, check: Check): void;
   probe(signal: AbortSignal): Promise<string>;
@@ -135,20 +134,21 @@ export class NativeCase {
     host: RuntimeHost,
     store: ArtifactStore,
     validation: CaseValidation,
+    budget: CaseBudget,
   ): Promise<NativeCase> {
     const models = createModels({
       authContext: { env: async () => undefined, fileExists: async () => false },
     });
     const provider = route.provider;
     if (provider.id !== 'faux') fail('live-provider-disabled');
-    const scope = new AsyncLocalStorage<Action>();
+    const scope = new AsyncLocalStorage<ActionLease>();
     const guarded = (
       model: Model<Api>,
       invoke: (signal: AbortSignal) => AssistantMessageEventStream,
     ) => {
-      const action = host.admit('model', 120_000);
+      const lease = budget.lease('model', 120_000);
+      const action = lease.action;
       const output = createAssistantMessageEventStream();
-      const lifetime = actionLifetime(host, action);
       const errorMessage = (): AssistantMessage => ({
         role: 'assistant',
         content: [],
@@ -172,17 +172,17 @@ export class NativeCase {
         let drainage: Promise<void> | undefined;
         const drain = () => (drainage ??= Promise.resolve().then(() => route.drainModel?.(action)));
         try {
-          lifetime.check();
-          const stream = scope.run(action, () => invoke(lifetime.signal));
+          lease.check();
+          const stream = scope.run(lease, () => invoke(lease.signal));
           const iterator = stream[Symbol.asyncIterator]();
           while (true) {
-            const next = await abortable(iterator.next(), lifetime.signal);
+            const next = await lease.abortable(iterator.next());
             if (next.done) throw new Error('Stream ended without a terminal event');
             if (next.value.type === 'done' || next.value.type === 'error') {
               await drain();
-              lifetime.check();
+              lease.check();
               retirementAttempted = true;
-              host.finish(action, false);
+              lease.finish(false);
               output.push(
                 next.value.type === 'error'
                   ? { type: 'error', reason: 'error', error: errorMessage() }
@@ -208,15 +208,14 @@ export class NativeCase {
           }
           if (!retirementAttempted) {
             try {
-              host.finish(action, lifetime.signal.aborted, cleanupFailed);
+              lease.finish(lease.signal.aborted, cleanupFailed);
             } catch {}
           }
           output.push({ type: 'error', reason: 'error', error: errorMessage() });
           output.end();
         } finally {
-          lifetime.dispose();
           try {
-            host.receipt(action);
+            lease.release();
           } catch {}
         }
       })();
@@ -229,11 +228,11 @@ export class NativeCase {
     models.setProvider({
       ...provider,
       stream: (model, transcript, options) => {
-        host.permit(scope.getStore());
+        (scope.getStore() ?? fail('dispatch-disabled')).permit();
         return provider.stream(model, transcript, options);
       },
       streamSimple: (model, transcript, options) => {
-        host.permit(scope.getStore());
+        (scope.getStore() ?? fail('dispatch-disabled')).permit();
         return provider.streamSimple(model, transcript, options);
       },
       fetchDeferred: undefined,
@@ -257,16 +256,15 @@ export class NativeCase {
       );
     const registry = createRegistry();
     let native: NativeCase;
-    const tool = async <T>(operation: (signal: AbortSignal, action: Action) => Promise<T>) => {
-      const action = host.admit('tool', 60_000);
-      const lifetime = actionLifetime(host, action);
-      const signal = lifetime.signal;
+    const tool = async <T>(operation: (lease: ActionLease) => Promise<T>) => {
+      const lease = budget.lease('tool', 60_000);
+      const { action, signal } = lease;
       let retirementAttempted = false;
       try {
-        lifetime.check();
-        const result = await abortable(operation(signal, action), signal);
+        lease.check();
+        const result = await lease.abortable(operation(lease));
         const guard = () => {
-          if (!host.mayRecordCompletion(action)) lifetime.check();
+          if (!lease.confirmed()) lease.check();
         };
         guard();
         const requestId = `action-result-${action.id}`;
@@ -302,19 +300,18 @@ export class NativeCase {
         host.changed();
         guard();
         retirementAttempted = true;
-        host.finish(action, false);
+        lease.finish(false);
         return result;
       } catch (error) {
         if (!retirementAttempted) {
           try {
-            if (!host.mayRecordCompletion(action)) lifetime.check();
+            if (!lease.confirmed()) lease.check();
           } catch {}
-          host.finish(action, signal.aborted, true);
+          lease.finish(signal.aborted, true);
         }
         throw error;
       } finally {
-        lifetime.dispose();
-        host.receipt(action);
+        lease.release();
       }
     };
     registry.install(
@@ -327,7 +324,7 @@ export class NativeCase {
               'Record a phase assessment. The controller validates evidence and decides the next state.',
             parameters: assessmentSchema,
             execute: async (args) => {
-              await tool(async (_signal, action) => {
+              await tool(async ({ action }) => {
                 const assessment = args as Assessment;
                 await native.note(`assessment-${randomUUID()}`, 'eitri.assessment', assessment);
                 const { checks } = await native.metadata();
@@ -344,7 +341,7 @@ export class NativeCase {
             description: 'Scripted execution probe; not a shell or live integration.',
             parameters: Type.Object({}, { additionalProperties: false }),
             execute: async () => ({
-              output: [{ type: 'text', text: await tool((signal) => host.probe(signal)) }],
+              output: [{ type: 'text', text: await tool(({ signal }) => host.probe(signal)) }],
             }),
           }),
           ...(host.readFixture
@@ -356,7 +353,7 @@ export class NativeCase {
                   parameters: Type.Object({}, { additionalProperties: false }),
                   execute: async () => ({
                     output: [
-                      { type: 'text', text: await tool((signal) => host.readFixture!(signal)) },
+                      { type: 'text', text: await tool(({ signal }) => host.readFixture!(signal)) },
                     ],
                   }),
                 }),
@@ -377,11 +374,11 @@ export class NativeCase {
               { additionalProperties: false },
             ),
             execute: async (args) => {
-              const check = await tool(async (signal, action) => {
-                const run = await validation.runCheck(action, args.kind as Check['kind'], signal);
+              const check = await tool(async (lease) => {
+                const run = await validation.runCheck(lease, args.kind as Check['kind']);
                 if (run.type === 'stopped') return run.execution;
                 if (run.type === 'unavailable') return fail(`check-${run.reason}`);
-                return native.publish(action, run);
+                return native.publish(lease.action, run);
               });
               if ('type' in check)
                 return {
@@ -777,72 +774,6 @@ export class NativeCase {
     }));
   }
 }
-function actionLifetime(host: RuntimeHost, action: Action) {
-  const abort = new AbortController();
-  let cancel: (() => void) | undefined;
-  let disposed = false;
-  let generation = 0;
-  const clear = () => {
-    generation++;
-    cancel?.();
-    cancel = undefined;
-  };
-  const remaining = () => {
-    abort.signal.throwIfAborted();
-    try {
-      const value = host.remaining(action);
-      if (value <= 0) throw new ControlError('action-timed-out');
-      return value;
-    } catch (error) {
-      clear();
-      abort.abort(error);
-      throw error;
-    }
-  };
-  const arm = (delay: number) => {
-    clear();
-    const expected = generation;
-    cancel = host.wakeup(delay, () => {
-      if (disposed || expected !== generation || abort.signal.aborted) return;
-      try {
-        if (host.mayRecordCompletion(action)) {
-          clear();
-          return;
-        }
-        arm(remaining());
-      } catch (error) {
-        clear();
-        abort.abort(error);
-      }
-    });
-  };
-  return {
-    signal: abort.signal,
-    check() {
-      const allowance = remaining();
-      arm(allowance);
-      const fresh = remaining();
-      if (fresh < allowance) arm(fresh);
-      remaining();
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      clear();
-    },
-  };
-}
 function combine(signal: AbortSignal, other?: AbortSignal) {
   return other ? AbortSignal.any([signal, other]) : signal;
-}
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new Error('Action timed out'));
-      return;
-    }
-    const abort = () => reject(new Error('Action timed out'));
-    signal.addEventListener('abort', abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
 }

@@ -107,7 +107,14 @@ export class Controller {
     this.workflow = new WorkflowGate(db);
     this.budget = new ActiveWorkBudget(
       db,
-      { clock: () => this.clock() },
+      {
+        clock: () => this.clock(),
+        wakeup: (delay, callback) => {
+          if (options.actionWakeup) return options.actionWakeup(delay, callback);
+          const timer = setTimeout(callback, delay);
+          return () => clearTimeout(timer);
+        },
+      },
       {
         transaction: (work) => this.transaction(work),
         getCase: (id) => this.get(id),
@@ -546,17 +553,6 @@ export class Controller {
           this.options.providerForCase(id),
           {
             current: () => this.get(id),
-            admit: (kind, limit) => this.budget.admit(id, kind, limit),
-            permit: (action) => this.budget.permit(id, action),
-            remaining: (action) => this.budget.allowance(id, action).remainingMs,
-            mayRecordCompletion: (action) => this.budget.confirmed(action),
-            wakeup: (delay, callback) => {
-              if (this.options.actionWakeup) return this.options.actionWakeup(delay, callback);
-              const timer = setTimeout(callback, delay);
-              return () => clearTimeout(timer);
-            },
-            finish: (action, uncertain, failed) => this.budget.finish(action, uncertain, failed),
-            receipt: (action) => this.budget.receipt(action),
             assess: (action, assessment, checks) => this.assess(id, action, assessment, checks),
             checkpoint: (action, check) => this.checkpoint(id, action, check),
             probe: (signal) =>
@@ -570,8 +566,9 @@ export class Controller {
           },
           store,
           {
-            runCheck: (action, kind, signal) => this.validation.runCheck(id, action, kind, signal),
+            runCheck: (lease, kind) => this.validation.runCheck(id, lease, kind),
           },
+          { lease: (kind, maxMs) => this.budget.lease(id, kind, maxMs) },
         );
       })();
       this.runtimes.set(id, pending);

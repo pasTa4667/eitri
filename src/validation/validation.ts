@@ -32,6 +32,7 @@ import type {
 } from './types.ts';
 import { WorkerJournal } from './worker-journal.ts';
 import type { Action, Case, Check, CheckExecution } from '../domain.ts';
+import type { ActionLease } from '../budget/index.ts';
 
 export type ValidationOptions = {
   offlineWorkspace?: OfflineWorkspaceOptions;
@@ -179,14 +180,15 @@ export class Validation {
       fault: (point, id) => this.options.fault?.(point, id),
     });
   }
-  // Runs the configured check for an admitted tool action and admits what it returns. The
-  // caller persists evidence, running its guard before each step (ADR-0007).
+  // Runs the configured check for a leased tool action and admits what it returns. The
+  // caller persists evidence, running its guard before each step (ADR-0007). Authority is
+  // re-checked against the persisted action, so only the lease's action and signal are used.
   async runCheck(
     id: string,
-    action: Action,
+    lease: Pick<ActionLease, 'action' | 'signal'>,
     kind: Check['kind'],
-    signal: AbortSignal,
   ): Promise<CheckRun> {
+    const { action, signal } = lease;
     const checkId = randomUUID();
     const result = await this.dispatch.dispatch(id, action, kind, signal);
     const guard = () => {

@@ -190,13 +190,6 @@ async function fixture(t: TestContext) {
   };
   const host: RuntimeHost = {
     current: () => c,
-    admit: unexpected,
-    permit: unexpected,
-    remaining: () => 1000,
-    mayRecordCompletion: () => false,
-    wakeup: () => () => {},
-    finish: unexpected,
-    receipt: unexpected,
     assess: unexpected,
     checkpoint: (_action, check) => {
       checkpoints.push(check);
@@ -230,11 +223,12 @@ async function fixture(t: TestContext) {
     };
   };
   const validation = { runCheck: unexpected };
+  const budget = { lease: unexpected };
   const faux = fauxProvider();
   const route = { provider: faux.provider, modelId: faux.getModel().id };
   const store = await ArtifactStore.open(directory, id);
   const path = join(directory, 'cases', id, 'session.sqlite');
-  let native = await NativeCase.open(path, c, route, host, store, validation);
+  let native = await NativeCase.open(path, c, route, host, store, validation, budget);
   t.after(async () => {
     await native.close();
     await rm(directory, { recursive: true, force: true });
@@ -290,7 +284,7 @@ async function fixture(t: TestContext) {
     },
     async reopen() {
       await native.close();
-      native = await NativeCase.open(path, c, route, host, store, validation);
+      native = await NativeCase.open(path, c, route, host, store, validation, budget);
     },
     async document() {
       let result!: {

@@ -258,13 +258,6 @@ test('native manifests bind every evidence reference to its case, action, receip
     route,
     {
       current: () => c,
-      admit: unexpected,
-      permit: unexpected,
-      remaining: unexpected,
-      mayRecordCompletion: unexpected,
-      wakeup: unexpected,
-      finish: unexpected,
-      receipt: unexpected,
       assess: unexpected,
       checkpoint: unexpected,
       probe: unexpected,
@@ -273,6 +266,7 @@ test('native manifests bind every evidence reference to its case, action, receip
     },
     await ArtifactStore.open(directory, c.id),
     { runCheck: unexpected },
+    { lease: unexpected },
   );
   t.after(async () => {
     await native.close();

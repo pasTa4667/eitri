@@ -20,7 +20,8 @@ import type { AssistantMessageEventStream, AssistantMessageEvent } from '@earend
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import { NativeCase } from '../src/native.ts';
-import type { RuntimeHost } from '../src/native.ts';
+import { ActiveWorkBudget } from '../src/budget/index.ts';
+import type { ActionLease } from '../src/budget/index.ts';
 import { actionDeadlineAt } from '../src/domain.ts';
 import type { Action, Case } from '../src/domain.ts';
 
@@ -62,6 +63,26 @@ function scheduler() {
       };
     },
   };
+}
+// The action lease seam (ADR-0008): replaces members of every lease the budget hands out.
+function leases(t: test.TestContext, wrap: (lease: ActionLease) => Partial<ActionLease>) {
+  const lease = ActiveWorkBudget.prototype.lease;
+  t.mock.method(
+    ActiveWorkBudget.prototype,
+    'lease',
+    function (this: ActiveWorkBudget, ...args: Parameters<typeof lease>): ActionLease {
+      const held = lease.apply(this, args);
+      return { ...held, ...wrap(held) };
+    },
+  );
+}
+function storedCase(directory: string, id: string): Case {
+  const db = new DatabaseSync(join(directory, 'catalogue.sqlite'), { readOnly: true });
+  try {
+    return JSON.parse(String(db.prepare('SELECT value FROM cases WHERE id=?').get(id)!.value));
+  } finally {
+    db.close();
+  }
 }
 const call = (name: string, args = {}) =>
   fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -462,28 +483,27 @@ for (const retry of [false, true])
     let actionId = '';
     let barrier: Promise<void> | undefined;
     let native!: Pick<NativeCase, 'root' | 'host'>;
+    let session: Pick<NativeCase, 'root' | 'host'> | undefined;
     const original = NativeCase.prototype.metadata;
-    let wrapped = false;
     t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        const mayRecordCompletion = this.host.mayRecordCompletion;
-        this.host.mayRecordCompletion = (action) => {
-          const confirmed = mayRecordCompletion(action);
-          if (confirmed && !actionId) {
-            native = { root: this.root, host: this.host };
-            actionId = action.id;
-            barrier = this.root.commit(async () => {
-              blocked.resolve();
-              await release.promise;
-            }, context);
-            queueMicrotask(() => queued.resolve());
-          }
-          return confirmed;
-        };
-      }
+      session ??= { root: this.root, host: this.host };
       return original.call(this);
     });
+    leases(t, (lease) => ({
+      confirmed: () => {
+        const confirmed = lease.confirmed();
+        if (confirmed && !actionId) {
+          native = session!;
+          actionId = lease.action.id;
+          barrier = native.root.commit(async () => {
+            blocked.resolve();
+            await release.promise;
+          }, context);
+          queueMicrotask(() => queued.resolve());
+        }
+        return confirmed;
+      },
+    }));
     const f = await fixture(
       t,
       {
@@ -719,19 +739,13 @@ for (const kind of ['model', 'tool'] as const)
   for (const delta of [-1, 0, 1])
     test(`${kind} final retirement sample at D${delta < 0 ? delta : `+${delta}`} rejects late success`, async (t) => {
       let now = 1000;
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped) {
-          wrapped = true;
-          const finish = this.host.finish;
-          this.host.finish = (action, ...args) => {
-            if (action.kind === kind) now = action.startedAt + action.limitMs + delta;
-            return finish(action, ...args);
-          };
-        }
-        return original.call(this);
-      });
+      leases(t, (lease) => ({
+        finish: (...args) => {
+          const { action } = lease;
+          if (action.kind === kind) now = action.startedAt + action.limitMs + delta;
+          return lease.finish(...args);
+        },
+      }));
       const f = await fixture(
         t,
         {
@@ -773,19 +787,9 @@ for (const advancing of [false, true])
     test(`admission uses one charge/start sample with ${allowanceMs} case allowance and ${advancing ? 'advancing' : 'fixed'} clock`, async (t) => {
       let now = 1000;
       const admitted: { action: Action; c: Case }[] = [];
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped) {
-          wrapped = true;
-          const admit = this.host.admit;
-          this.host.admit = (...args) => {
-            const action = admit(...args);
-            admitted.push({ action, c: this.host.current() });
-            return action;
-          };
-        }
-        return original.call(this);
+      leases(t, (lease) => {
+        admitted.push({ action: lease.action, c: storedCase(f.directory, lease.action.caseId) });
+        return {};
       });
       const f = await fixture(
         t,
@@ -909,19 +913,12 @@ test('unsafe recovered endpoint fails closed without replay or rewriting the leg
 for (const delta of [-1, 0, 1])
   test(`provider permission at D${delta < 0 ? delta : `+${delta}`} is checked after native setup`, async (t) => {
     let now = 1000;
-    const original = NativeCase.prototype.metadata;
-    let wrapped = false;
-    t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        const permit = this.host.permit;
-        this.host.permit = (action) => {
-          now = action!.startedAt + action!.limitMs + delta;
-          permit(action);
-        };
-      }
-      return original.call(this);
-    });
+    leases(t, (lease) => ({
+      permit: () => {
+        now = lease.action.startedAt + lease.action.limitMs + delta;
+        lease.permit();
+      },
+    }));
     const f = await fixture(t, { clock: () => now, actionWakeup: scheduler().wakeup }, [
       fauxAssistantMessage('Provider result'),
     ]);
@@ -1070,23 +1067,12 @@ for (const field of [
     const entered = gate(),
       release = gate();
     t.after(() => release.resolve());
-    let host!: RuntimeHost;
+    let lease!: ActionLease;
     let action!: Action;
     let callbacks = 0;
-    const original = NativeCase.prototype.metadata;
-    let wrapped = false;
-    t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        host = this.host;
-        const admit = host.admit;
-        host.admit = (...args) => {
-          const result = admit(...args);
-          if (result.kind === 'tool') action = result;
-          return result;
-        };
-      }
-      return original.call(this);
+    leases(t, (held) => {
+      if (held.action.kind === 'tool') ({ action } = lease = held);
+      return {};
     });
     const f = await fixture(
       t,
@@ -1105,7 +1091,8 @@ for (const field of [
     const id = await f.add();
     await entered.promise;
     const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'));
-    const originalCase = host.current();
+    const current = () => storedCase(f.directory, id);
+    const originalCase = current();
     const changedAction = { ...action };
     if (field === 'case-epoch') {
       db.prepare('UPDATE cases SET value=? WHERE id=?').run(
@@ -1127,22 +1114,24 @@ for (const field of [
         action.id,
       );
     }
-    const before = host.current();
+    const before = current();
     now = 1075;
-    assert.throws(() => host.permit(action), { code: 'check-dispatch-denied' });
-    assert.throws(() => host.remaining(action), { code: 'check-dispatch-denied' });
+    assert.throws(() => lease.permit(), { code: 'check-dispatch-denied' });
+    assert.throws(() => Reflect.get(f.controller, 'budget').authorize(id, action), {
+      code: 'check-dispatch-denied',
+    });
     const validation = Reflect.get(f.controller, 'validation');
     assert.throws(() => Reflect.get(validation, 'dispatch').validateAction(id, action), {
       code: 'check-dispatch-denied',
     });
     assert.deepEqual(
-      await validation.runCheck(id, action, 'browser', new AbortController().signal),
+      await validation.runCheck(id, { action, signal: new AbortController().signal }, 'browser'),
       { type: 'stopped', execution: { type: 'uncertain' } },
     );
-    host.finish(action, true, true);
-    assert.deepEqual(host.current(), before);
-    assert.equal(host.current().usedMs, 0);
-    assert.equal(host.current().remainingMs, 600000);
+    lease.finish(true, true);
+    assert.deepEqual(current(), before);
+    assert.equal(current().usedMs, 0);
+    assert.equal(current().remainingMs, 600000);
     assert.equal(callbacks, 1);
     const row = db.prepare('SELECT value FROM actions WHERE id=?').get(action.id);
     if (field === 'case-epoch') assert.equal(row, undefined);
