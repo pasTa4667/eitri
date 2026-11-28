@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import { checksum } from './artifacts.ts';
-import { fail, uuid } from './domain.ts';
-import type { RealCheckpointCheck } from './domain.ts';
-import { caseId, virtualPath, workspaceLimits } from './workspace.ts';
-import type { WorkspaceStore, RepositoryId, FrozenRevision, SavedReceipt } from './workspace.ts';
+import { checksum } from '../artifacts.ts';
+import { fail, uuid } from '../domain.ts';
+import type { RealCheckpointCheck } from '../domain.ts';
+import { caseId, virtualPath, workspaceLimits } from '../workspace.ts';
+import type { WorkspaceStore, RepositoryId, FrozenRevision, SavedReceipt } from '../workspace.ts';
 
 export async function checkpointEvidence(
   store: WorkspaceStore,

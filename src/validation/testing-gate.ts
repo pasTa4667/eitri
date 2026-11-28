@@ -1,4 +1,4 @@
-import type { Check } from './domain.ts';
+import type { Check } from '../domain.ts';
 
 // Only native-revalidated receipts/executions may enter here. This does not turn a
 // public/model-supplied receipt or a screenshot into verified suite coverage.

@@ -8,15 +8,15 @@ import { randomUUID } from 'node:crypto';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { defineDoc } from '@earendil-works/pi-durable';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
-import { NativeCase } from '../src/native.ts';
-import type { RuntimeHost } from '../src/native.ts';
-import { ArtifactStore, checksum } from '../src/artifacts.ts';
-import { digest } from '../src/domain.ts';
-import type { Action, Artifact, Case, Check, CheckResult } from '../src/domain.ts';
-import { frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserOutcome } from '../src/frozen-browser.ts';
-import { executionLimits, executionSize } from '../src/native-browser-check.ts';
-import type { NativeExecutionAnchor, StoredCheck } from '../src/native-browser-check.ts';
+import { NativeCase } from '../../src/native.ts';
+import type { RuntimeHost } from '../../src/native.ts';
+import { ArtifactStore, checksum } from '../../src/artifacts.ts';
+import { digest } from '../../src/domain.ts';
+import type { Action, Artifact, Case, Check, CheckResult } from '../../src/domain.ts';
+import { frozenBrowserRequest } from '../../src/frozen-browser.ts';
+import type { FrozenBrowserOutcome } from '../../src/frozen-browser.ts';
+import { executionLimits, executionSize } from '../../src/validation/browser-check.ts';
+import type { NativeExecutionAnchor, StoredCheck } from '../../src/validation/browser-check.ts';
 
 const png = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082',

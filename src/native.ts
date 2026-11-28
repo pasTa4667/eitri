@@ -20,7 +20,6 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { randomUUID, createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { phases, fail, uuid, ControlError } from './domain.ts';
-import { protectedTestingSuite } from './testing-gate.ts';
 import type {
   Action,
   Artifact,
@@ -42,7 +41,6 @@ import {
   validateOutput,
 } from './artifacts.ts';
 
-import { validateCheckpointCheck } from './native-checkpoint.ts';
 import { admitFrozenBrowserConsumedReport } from './frozen-browser.ts';
 import type { FrozenBrowserConsumedReport } from './frozen-browser.ts';
 import {
@@ -51,13 +49,15 @@ import {
   executionSize,
   projectRealCheck,
   realCheckFields,
-} from './native-browser-check.ts';
+  protectedTestingSuite,
+  validateCheckpointCheck,
+} from './validation/index.ts';
 import type {
   ConsumedCheckAuthority,
   NativeRealExecutionV1,
   StoredCheck,
   StoredRealCheck,
-} from './native-browser-check.ts';
+} from './validation/index.ts';
 
 export type DispatchedCheckExecution =
   | CheckExecution

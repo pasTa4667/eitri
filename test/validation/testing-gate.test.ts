@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import type { Check, RealBrowserCheck, RealCheckpointCheck } from '../src/domain.ts';
-import { protectedTestingSuite } from '../src/testing-gate.ts';
+import type { Check, RealBrowserCheck, RealCheckpointCheck } from '../../src/domain.ts';
+import { protectedTestingSuite } from '../../src/validation/testing-gate.ts';
 
 // Inputs represent already authenticated native receipts; report/PNG admission is tested
 // separately and in the real-Docker composition, not bypassed by this predicate.

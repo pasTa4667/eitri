@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { checksum } from '../src/artifacts.ts';
 import { uuid } from '../src/domain.ts';
-import { validateCheckpointCheck } from '../src/native-checkpoint.ts';
+import { validateCheckpointCheck } from '../src/validation/index.ts';
 import { validateNativeReadResult } from './pi-native-read.mjs';
 import { validateNativeCheckResult } from './pi-native-check.mjs';
 import inventory from '../scripts/profile-reconciliation/installed-inputs.json' with { type: 'json' };

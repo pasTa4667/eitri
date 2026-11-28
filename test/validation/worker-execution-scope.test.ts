@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkerExecutionScope } from '../src/worker-execution-scope.ts';
-import { ControlError, digest } from '../src/domain.ts';
-import { frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptance, FrozenBrowserConsumption } from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
+import { WorkerExecutionScope } from '../../src/validation/worker-execution-scope.ts';
+import { ControlError, digest } from '../../src/domain.ts';
+import { frozenBrowserRequest } from '../../src/frozen-browser.ts';
+import type {
+  FrozenBrowserAcceptance,
+  FrozenBrowserConsumption,
+} from '../../src/frozen-browser.ts';
+import { sha256 } from '../../src/workspace.ts';
 
 const request = frozenBrowserRequest({
   frozen: {

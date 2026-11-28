@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { ControlError } from './domain.ts';
+import { ControlError } from '../domain.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserAdmissionObserver,
@@ -7,7 +7,7 @@ import type {
   FrozenBrowserConsumptionJournal,
   FrozenBrowserRequest,
   RecoveryInventory,
-} from './frozen-browser.ts';
+} from '../frozen-browser.ts';
 
 export class WorkerExecutionScope {
   private live = true;

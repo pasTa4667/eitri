@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { WorkflowGate } from './workflow.ts';
 import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   WorkspaceStore,
@@ -14,40 +14,54 @@ import {
   gitRevision,
   sha256,
 } from './workspace.ts';
+import type { BaselineFile, BrokerEdit, GitRevision, SavedReceipt } from './workspace.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from './frozen-browser.ts';
 import type {
-  RepositoryId,
-  VirtualPath,
-  BaselineFile,
-  BrokerEdit,
-  GitRevision,
-  SavedReceipt,
-  FrozenRevision,
-  WorkspaceCheckpoint,
-} from './workspace.ts';
-import {
-  FrozenBrowserValidator,
-  frozenBrowserRequest,
-  admitFrozenBrowserConsumedReport,
-} from './frozen-browser.ts';
-import type {
-  FrozenBrowserRequest,
   RecoveryInventory,
-  RecoveryRecord,
   FrozenBrowserAcceptance,
   FrozenBrowserAdmissionObservation,
   FrozenBrowserConsumption,
-  FrozenBrowserConsumedRunKey,
-  FrozenBrowserConsumedReport,
-  FrozenBrowserConsumedExpectation,
-  FrozenBrowserAdmission,
-  HistoricalWorkerSelection,
 } from './frozen-browser.ts';
 import { NativeCase } from './native.ts';
 import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
-import type { NativeExecutionAnchor } from './native-browser-check.ts';
-import { WorkerExecutionScope } from './worker-execution-scope.ts';
-import { checkpointEvidence } from './native-checkpoint.ts';
-import { ArtifactStore, artifactLimits, validateOutput } from './artifacts.ts';
+import {
+  WorkerExecutionScope,
+  captureWorkerExecutionAnchor,
+  checkpointEvidence,
+  consumedAdmissionObservation,
+  hasFields,
+  offlineSourceDigest,
+  parseCheckExecution,
+  sameAction,
+  sourceAuthorityValue,
+  validateLiveWorkerExecutionFacts,
+  validateRetainedWorkerExecutionFacts,
+  validateSourceAction,
+} from './validation/index.ts';
+import type {
+  ActionSource,
+  NativeExecutionAnchor,
+  OfflineActionWorkspace,
+  OfflineWorkerJournalOptions,
+  OfflineWorkspaceOptions,
+  WorkerAssociationObservation,
+  WorkerConsumedAdmissionObservation,
+  WorkerConsumedHistoryObservation,
+  WorkerExecutionCapture,
+  WorkerExecutionFactsObservation,
+  WorkerJournalBinding,
+  WorkspaceBinding,
+} from './validation/index.ts';
+export type {
+  OfflineActionWorkspace,
+  OfflineWorkerJournalOptions,
+  OfflineWorkspaceOptions,
+  WorkerAssociationObservation,
+  WorkerConsumedAdmissionObservation,
+  WorkerConsumedHistoryObservation,
+  WorkerExecutionFactsObservation,
+} from './validation/index.ts';
+import { ArtifactStore } from './artifacts.ts';
 import {
   ControlError,
   actionDeadlineAt,
@@ -64,7 +78,6 @@ import {
 import type {
   Action,
   AdmittedCheckRequest,
-  ArtifactOutput,
   Assessment,
   Case,
   Check,
@@ -76,123 +89,6 @@ import type {
   Snapshot,
 } from './domain.ts';
 
-export type OfflineWorkspaceOptions = Readonly<{
-  repositoryId: RepositoryId;
-  regressionDirectory: VirtualPath;
-  baseline: readonly BaselineFile[];
-  workerScenarioId?: FrozenBrowserRequest['scenarioId'];
-}>;
-export type OfflineActionWorkspace = Readonly<{
-  workerAcceptance?: Readonly<{ accept(): Promise<FrozenBrowserAcceptance> }>;
-  workerConsumption?: Readonly<{ consume(): Promise<FrozenBrowserConsumption> }>;
-  selection: FrozenRevision;
-  readSelected(): Promise<readonly BaselineFile[]>;
-  edit(expectedRevision: GitRevision, input: Omit<BrokerEdit, 'requestId'>): Promise<SavedReceipt>;
-}>;
-export type OfflineWorkerJournalOptions = Readonly<{
-  directory: string;
-  ownerId: string;
-  configurationDigest: string;
-}>;
-type WorkerJournalBinding = OfflineWorkerJournalOptions & Readonly<{ version: 1 }>;
-type WorkerIntent = Readonly<{ request: FrozenBrowserRequest; requestDigest: string }>;
-export type WorkerAssociationObservation =
-  | Readonly<{ state: 'unrecorded' }>
-  | Readonly<{ state: 'absent'; intent: WorkerIntent }>
-  | Readonly<{ state: 'conflict'; intent: WorkerIntent; runs: readonly RecoveryRecord[] }>
-  | Readonly<{ state: 'matched'; intent: WorkerIntent; run: RecoveryRecord }>;
-type Historical<T> = Readonly<{ provenance: 'worker-journal'; value: T }>;
-type WorkerExecutionFacts = Readonly<{
-  consumedRun: FrozenBrowserConsumedRunKey;
-  admittedAt: number;
-  deadline: number;
-}>;
-export type WorkerExecutionFactsObservation =
-  | Readonly<{
-      state: 'unavailable';
-      reason: 'no-worker-intent' | 'not-retained-by-controller';
-    }>
-  | Readonly<{
-      state: 'retained';
-      provenance: 'controller-live-consumption';
-      intent: WorkerIntent;
-      binding: WorkerJournalBinding;
-      facts: WorkerExecutionFacts;
-    }>;
-type IndependentExecutionPins = WorkerExecutionFactsObservation;
-export type WorkerConsumedHistoryObservation =
-  | Readonly<{ state: 'unrecorded' }>
-  | Readonly<{ state: 'absent'; intent: WorkerIntent }>
-  | Readonly<{
-      state: 'conflict';
-      intent: WorkerIntent;
-      reason: 'request-mismatch' | 'legacy-execution';
-      observed: Historical<HistoricalWorkerSelection>;
-    }>
-  | Readonly<{
-      state: 'accepted-unconsumed';
-      intent: WorkerIntent;
-      acceptance: Historical<FrozenBrowserAcceptance>;
-      independentExecutionPins: IndependentExecutionPins;
-    }>
-  | Readonly<{
-      state: 'consumed';
-      intent: WorkerIntent;
-      acceptance: Historical<FrozenBrowserAcceptance>;
-      history: Historical<FrozenBrowserConsumedReport>;
-      independentExecutionPins: IndependentExecutionPins;
-    }>;
-type ConsumedObservation = Extract<WorkerConsumedHistoryObservation, { state: 'consumed' }>;
-type SettledHistory = Extract<FrozenBrowserConsumedReport, { state: 'settled' }>;
-type UnsettledHistory = Exclude<FrozenBrowserConsumedReport, { state: 'settled' }>;
-type RetainedPins = Extract<IndependentExecutionPins, { state: 'retained' }>;
-type UnavailablePins = Extract<IndependentExecutionPins, { state: 'unavailable' }>;
-type ConsumedWith<H extends FrozenBrowserConsumedReport, P extends IndependentExecutionPins> = Omit<
-  ConsumedObservation,
-  'history' | 'independentExecutionPins'
-> &
-  Readonly<{ history: Historical<H>; independentExecutionPins: P }>;
-export type WorkerConsumedAdmissionObservation =
-  | Exclude<WorkerConsumedHistoryObservation, { state: 'consumed' }>
-  | (ConsumedWith<UnsettledHistory, IndependentExecutionPins> &
-      Readonly<{ conversion: Readonly<{ state: 'not-settled' }> }>)
-  | (ConsumedWith<SettledHistory, UnavailablePins> &
-      Readonly<{ conversion: Readonly<{ state: 'independent-pins-unavailable' }> }>)
-  | (ConsumedWith<SettledHistory, RetainedPins> &
-      Readonly<{
-        conversion: Readonly<{ state: 'converted'; admission: FrozenBrowserAdmission }>;
-      }>);
-type WorkspaceBinding = Readonly<{
-  caseId: string;
-  repositoryId: RepositoryId;
-  sourceDigest: string;
-}> &
-  (
-    | Readonly<{ state: 'planned' }>
-    | Readonly<{ state: 'provisioning' }>
-    | Readonly<{ state: 'ready'; baseRevision: GitRevision }>
-    | Readonly<{ state: 'uncertain'; reason: string }>
-  );
-type ActionSourceAuthority = Readonly<{
-  action: Readonly<Action>;
-  kind: Check['kind'];
-  workerIntent?: WorkerIntent;
-}> &
-  (
-    | Readonly<{ state: 'selecting'; expected: WorkspaceCheckpoint }>
-    | Readonly<{ state: 'selected'; frozen: FrozenRevision }>
-    | Readonly<{ state: 'settled'; frozen: FrozenRevision }>
-    | Readonly<{ state: 'interrupted'; reason: string; frozen: FrozenRevision | null }>
-  );
-type ActionSource = ActionSourceAuthority &
-  Readonly<{
-    workerExecutionFacts?: WorkerExecutionFacts;
-  }>;
-type WorkerExecutionCapture = Readonly<{
-  source: Extract<ActionSourceAuthority, { state: 'selected' }> &
-    Readonly<{ workerIntent: WorkerIntent }>;
-  binding: WorkerJournalBinding;
-}>;
 type Options = {
   directory: string;
   policy: { project: string; environment: string; repository: string };
@@ -2570,286 +2466,4 @@ export class Controller {
     if (workspaceClosed.some((result) => result.status === 'rejected'))
       fail('workspace-close-failed');
   }
-}
-
-function consumedAdmissionObservation(
-  observed: WorkerConsumedHistoryObservation,
-): WorkerConsumedAdmissionObservation {
-  if (observed.state !== 'consumed') return observed;
-  const { history, independentExecutionPins } = observed;
-  if (history.value.state !== 'settled')
-    return {
-      ...observed,
-      history: { ...history, value: history.value },
-      conversion: { state: 'not-settled' },
-    };
-  const settledHistory = { ...history, value: history.value };
-  if (independentExecutionPins.state === 'unavailable')
-    return {
-      ...observed,
-      history: settledHistory,
-      independentExecutionPins,
-      conversion: { state: 'independent-pins-unavailable' },
-    };
-  return {
-    ...observed,
-    history: settledHistory,
-    independentExecutionPins,
-    conversion: {
-      state: 'converted',
-      admission: admitFrozenBrowserConsumedReport(
-        consumedExpectation(independentExecutionPins),
-        history.value,
-      ),
-    },
-  };
-}
-function consumedExpectation(pins: RetainedPins): FrozenBrowserConsumedExpectation {
-  const request = pins.intent.request;
-  const expected = {
-    configurationDigest: sha256(pins.binding.configurationDigest),
-    consumedRun: pins.facts.consumedRun,
-    admittedAt: pins.facts.admittedAt,
-    deadline: pins.facts.deadline,
-  };
-  return request.role === 'baseline'
-    ? { ...expected, kind: 'baseline', request: { ...request, role: request.role } }
-    : { ...expected, kind: 'browser', request: { ...request, role: request.role } };
-}
-
-function sourceAuthorityValue(source: ActionSource): ActionSourceAuthority {
-  const { workerExecutionFacts: _facts, ...authority } = source;
-  return authority;
-}
-function captureWorkerExecutionAnchor(
-  source: ActionSource,
-  binding: WorkerJournalBinding,
-): WorkerExecutionCapture {
-  const authority = sourceAuthorityValue(source);
-  if (
-    authority.state !== 'selected' ||
-    !authority.workerIntent ||
-    (authority.kind !== 'baseline' && authority.kind !== 'browser')
-  )
-    return fail('invalid-worker-execution-facts');
-  return structuredClone({
-    source: { ...authority, workerIntent: authority.workerIntent },
-    binding,
-  });
-}
-function validateLiveWorkerExecutionFacts(
-  capture: WorkerExecutionCapture,
-  observation: FrozenBrowserAdmissionObservation,
-): WorkerExecutionFacts {
-  try {
-    if (
-      !observation ||
-      !hasFields(observation, ['acceptance', 'consumedRun', 'admittedAt', 'deadline'])
-    )
-      return fail('invalid-worker-execution-facts');
-    const accepted = observation.acceptance;
-    const { request, requestDigest } = capture.source.workerIntent;
-    const { binding } = capture;
-    if (
-      !accepted ||
-      !hasFields(accepted, [
-        'acceptanceId',
-        'request',
-        'requestDigest',
-        'configurationDigest',
-        'ownerId',
-        'acceptedAt',
-        'deadline',
-      ]) ||
-      !workerIdentifier(accepted.acceptanceId) ||
-      !workerIdentifier(accepted.ownerId) ||
-      !isDeepStrictEqual(frozenBrowserRequest(accepted.request), request) ||
-      digest(accepted.request) !== requestDigest ||
-      digest(request) !== requestDigest ||
-      accepted.requestDigest !== requestDigest ||
-      accepted.configurationDigest !== binding.configurationDigest ||
-      accepted.ownerId !== binding.ownerId ||
-      ![accepted.acceptedAt, accepted.deadline].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-      accepted.deadline - accepted.acceptedAt !== request.allowanceMs ||
-      observation.consumedRun?.acceptanceId !== accepted.acceptanceId
-    )
-      return fail('invalid-worker-execution-facts');
-    return validateRetainedWorkerExecutionFacts(
-      {
-        consumedRun: observation.consumedRun,
-        admittedAt: observation.admittedAt,
-        deadline: observation.deadline,
-      },
-      capture.source.workerIntent,
-    );
-  } catch {
-    return fail('invalid-worker-execution-facts');
-  }
-}
-function validateRetainedWorkerExecutionFacts(
-  value: unknown,
-  intent: WorkerIntent,
-): WorkerExecutionFacts {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    !hasFields(value, ['consumedRun', 'admittedAt', 'deadline'])
-  )
-    return fail('invalid-worker-execution-facts');
-  const facts = value as WorkerExecutionFacts;
-  const key = facts.consumedRun;
-  if (
-    !key ||
-    typeof key !== 'object' ||
-    Array.isArray(key) ||
-    !hasFields(key, ['acceptanceId', 'runId', 'requestDigest']) ||
-    !workerIdentifier(key.acceptanceId) ||
-    !workerIdentifier(key.runId) ||
-    key.requestDigest !== intent.requestDigest ||
-    !/^[0-9a-f]{64}$/.test(key.requestDigest) ||
-    ![facts.admittedAt, facts.deadline].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-    facts.deadline <= facts.admittedAt ||
-    facts.deadline - facts.admittedAt > intent.request.allowanceMs
-  )
-    return fail('invalid-worker-execution-facts');
-  return structuredClone(facts);
-}
-function workerIdentifier(value: unknown): value is string {
-  return typeof value === 'string' && uuid(value) && value === value.toLowerCase();
-}
-
-function offlineSourceDigest(offline: OfflineWorkspaceOptions): string {
-  return digest({
-    version: 1,
-    ...(offline.workerScenarioId !== undefined && offline.workerScenarioId !== 'synthetic-click-v1'
-      ? { workerScenarioId: offline.workerScenarioId }
-      : {}),
-    repositoryId: offline.repositoryId,
-    regressionDirectory: offline.regressionDirectory,
-    baseline: offline.baseline
-      .map((file) => ({
-        path: file.virtualPath,
-        size: file.bytes.byteLength,
-        hash: createHash('sha256').update(file.bytes).digest('hex'),
-      }))
-      .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
-  });
-}
-function hasFields(value: object, fields: string[]): boolean {
-  return (
-    Object.keys(value).length === fields.length &&
-    Object.keys(value).every((key) => fields.includes(key))
-  );
-}
-function sameAction(a: Readonly<Action>, b: Readonly<Action>): boolean {
-  return (['id', 'caseId', 'epoch', 'kind', 'startedAt', 'limitMs', 'usedAtStart'] as const).every(
-    (key) => a[key] === b[key],
-  );
-}
-function validateSourceAction(action: Readonly<Action>, c: Case) {
-  if (
-    !action ||
-    Object.keys(action).sort().join(',') !== 'caseId,epoch,id,kind,limitMs,startedAt,usedAtStart' ||
-    !uuid(action.id) ||
-    action.caseId !== c.id ||
-    action.kind !== 'tool' ||
-    ![action.epoch, action.startedAt, action.limitMs, action.usedAtStart].every(
-      (n) => Number.isSafeInteger(n) && n >= 0,
-    ) ||
-    action.limitMs < 1 ||
-    action.limitMs > 60000 ||
-    action.epoch > c.epoch ||
-    action.usedAtStart > c.usedMs
-  )
-    fail('invalid-action-source');
-  actionDeadlineAt(action);
-}
-function parseCheckExecution(value: unknown, kind: Check['kind']): CheckCallbackResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return fail('invalid-check-execution');
-  const record = value as Record<string, unknown>;
-  const type = record.type;
-  const keys = Reflect.ownKeys(record);
-  if (type === 'workspace-checkpoint') {
-    if (
-      kind !== 'checkpoint' ||
-      keys.length !== 2 ||
-      !keys.includes('type') ||
-      !keys.includes('configuration') ||
-      typeof record.configuration !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(record.configuration)
-    )
-      return fail('invalid-check-execution');
-    return { type, configuration: record.configuration };
-  }
-  if (type !== 'completed') {
-    if (keys.length !== 1 || keys[0] !== 'type') return fail('invalid-check-execution');
-    switch (type) {
-      case 'consumed-browser':
-        if (kind !== 'baseline' && kind !== 'browser') return fail('invalid-check-execution');
-        return { type };
-      case 'infrastructure':
-      case 'unrelated-failure':
-      case 'cancelled':
-      case 'uncertain':
-      case 'cleanup-incomplete':
-        return { type };
-      default:
-        return fail('invalid-check-execution');
-    }
-  }
-  if (keys.length !== 2 || !keys.includes('check') || !keys.includes('type'))
-    return fail('invalid-check-execution');
-  const receipt = record.check;
-  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt))
-    return fail('invalid-check-execution');
-  const check = { ...receipt } as Record<string, unknown>;
-  const receiptKeys = Reflect.ownKeys(receipt);
-  if (
-    receiptKeys.length !== 6 ||
-    !['candidate', 'configuration', 'kind', 'outputs', 'passed', 'simulated'].every((key) =>
-      receiptKeys.includes(key),
-    ) ||
-    check.kind !== kind ||
-    typeof check.candidate !== 'string' ||
-    !/^[0-9a-f]{40,64}$/.test(check.candidate) ||
-    typeof check.configuration !== 'string' ||
-    !/^[0-9a-f]{64}$/.test(check.configuration) ||
-    typeof check.passed !== 'boolean' ||
-    check.simulated !== true ||
-    !Array.isArray(check.outputs) ||
-    check.outputs.length > artifactLimits.checkCount
-  )
-    return fail('invalid-check-execution');
-  const outputs: ArtifactOutput[] = [];
-  for (const value of check.outputs) {
-    if (!value || typeof value !== 'object' || Array.isArray(value))
-      return fail('invalid-check-execution');
-    const output = { ...value } as Record<string, unknown>;
-    const outputKeys = Reflect.ownKeys(value);
-    if (
-      outputKeys.length !== 3 ||
-      !['bytes', 'label', 'mime'].every((key) => outputKeys.includes(key)) ||
-      typeof output.label !== 'string' ||
-      (output.mime !== 'text/plain' && output.mime !== 'image/png') ||
-      !(output.bytes instanceof Uint8Array)
-    )
-      return fail('invalid-check-execution');
-    const copied: ArtifactOutput = { label: output.label, mime: output.mime, bytes: output.bytes };
-    outputs.push({ ...copied, bytes: validateOutput(copied) });
-  }
-  if (outputs.reduce((sum, output) => sum + output.bytes.byteLength, 0) > artifactLimits.checkBytes)
-    return fail('invalid-check-execution');
-  return {
-    type: 'completed',
-    check: {
-      kind,
-      candidate: check.candidate,
-      configuration: check.configuration,
-      passed: check.passed,
-      simulated: true,
-      outputs,
-    },
-  };
 }
