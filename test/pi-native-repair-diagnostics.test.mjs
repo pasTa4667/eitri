@@ -99,7 +99,7 @@ for (const fault of [
         throw new Error('private-consumption-error');
       });
       if (fault === 'native-settlement')
-        t.mock.method(Validation.prototype, 'dispatchCheck', async () => {
+        t.mock.method(Validation.prototype, 'runCheck', async () => {
           throw new Error('private-dispatch-error');
         });
       const helpers = [],

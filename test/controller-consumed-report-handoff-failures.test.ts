@@ -194,14 +194,17 @@ for (const race of ['pause', 'expire', 'shutdown'] as const)
       t.after(() => release.resolve());
       let now = 1000;
       let request!: AdmittedCheckRequest;
-      const original = NativeCase.prototype.recordConsumedBrowserCheck;
-      NativeCase.prototype.recordConsumedBrowserCheck = async function (...args) {
+      const original = NativeCase.prototype.publish;
+      NativeCase.prototype.publish = async function (
+        this: NativeCase,
+        ...args: Parameters<NativeCase['publish']>
+      ) {
         entered.resolve();
         await release.promise;
         return original.apply(this, args);
       };
       t.after(() => {
-        NativeCase.prototype.recordConsumedBrowserCheck = original;
+        NativeCase.prototype.publish = original;
       });
       const f = await consumptionController(t, {
         clock: () => now,
@@ -328,17 +331,20 @@ test(
   'duplicate publication during the same run_check leaves exactly one receipt',
   { timeout: 30000 },
   async (t) => {
-    const original = NativeCase.prototype.recordConsumedBrowserCheck;
+    const original = NativeCase.prototype.publish;
     let duplicates = 0;
-    NativeCase.prototype.recordConsumedBrowserCheck = async function (...args) {
+    NativeCase.prototype.publish = async function (
+      this: NativeCase,
+      ...args: Parameters<NativeCase['publish']>
+    ) {
       const result = await original.apply(this, args);
-      assert.equal(result.type, 'recorded');
+      assert.equal(result.simulated, false);
       await assert.rejects(original.apply(this, args), /duplicate-check-receipt/);
       duplicates++;
       return result;
     };
     t.after(() => {
-      NativeCase.prototype.recordConsumedBrowserCheck = original;
+      NativeCase.prototype.publish = original;
     });
     const f = await consumptionController(t, { check: consume });
     const id = await f.add();

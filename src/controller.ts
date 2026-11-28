@@ -566,15 +566,13 @@ export class Controller {
             ...(this.options.readFixture
               ? { readFixture: (signal: AbortSignal) => this.options.readFixture!(id, signal) }
               : {}),
-            check: (action, kind, signal) =>
-              this.validation.dispatchCheck(id, action, kind, signal),
-            validateCheckAction: (action) => this.validation.validateCheckAction(id, action),
-            captureConsumedCheckAuthority: (action, signal) =>
-              this.validation.captureConsumedCheckAuthority(id, action, signal),
             fault: (point) => this.options.fault?.(point, id),
             changed: this.changed,
           },
           store,
+          {
+            runCheck: (action, kind, signal) => this.validation.runCheck(id, action, kind, signal),
+          },
         );
       })();
       this.runtimes.set(id, pending);

@@ -268,12 +268,11 @@ test('native manifests bind every evidence reference to its case, action, receip
       assess: unexpected,
       checkpoint: unexpected,
       probe: unexpected,
-      check: unexpected,
-      validateCheckAction: unexpected,
       fault: unexpected,
       changed: () => {},
     },
     await ArtifactStore.open(directory, c.id),
+    { runCheck: unexpected },
   );
   t.after(async () => {
     await native.close();

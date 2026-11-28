@@ -7,7 +7,6 @@ import { consumptionController } from './controller-worker-consumption-fixture.t
 import { gate, sources } from './controller-worker-association-fixture.ts';
 import { traceAdmissionEffects } from './worker-admission-fixture.ts';
 import type { Action, Case } from '../src/domain.ts';
-import type { NativeCase } from '../src/native.ts';
 
 for (const kind of ['baseline', 'browser'] as const)
   test(`actual controller authority after synchronous retention for ${kind}; scripted worker claims`, async (t) => {
@@ -27,9 +26,10 @@ for (const kind of ['baseline', 'browser'] as const)
           try {
             await source!.workerAcceptance!.accept();
             await source!.workerConsumption!.consume();
-            const native = await (
-              Reflect.get(f.controller, 'runtimes') as Map<string, Promise<NativeCase>>
-            ).get(request.caseId)!;
+            // The Validation module's consumed-check authority, as NativeCase receives it.
+            const dispatch = Reflect.get(Reflect.get(f.controller, 'validation'), 'dispatch');
+            const captureConsumedCheckAuthority = (a: Action, signal: AbortSignal) =>
+              dispatch.captureConsumedAuthority(request.caseId, a, signal);
             const original = sources(f.directory)[0];
             const action = original.action as Action;
             const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'));
@@ -51,8 +51,7 @@ for (const kind of ['baseline', 'browser'] as const)
               const originalCase = readCase();
               if (kind === 'browser')
                 saveCase({ ...originalCase, candidate: original.frozen.revision });
-              const capture = () =>
-                native.host.captureConsumedCheckAuthority!(action, request.signal);
+              const capture = () => captureConsumedCheckAuthority(action, request.signal);
               const authority = capture();
               retainedAssert = authority.assertCurrent;
               assert.deepEqual(authority.anchor.facts, original.workerExecutionFacts);
@@ -127,13 +126,13 @@ for (const kind of ['baseline', 'browser'] as const)
               const cancelled = new AbortController();
               cancelled.abort();
               assert.throws(
-                () => native.host.captureConsumedCheckAuthority!(action, cancelled.signal),
+                () => captureConsumedCheckAuthority(action, cancelled.signal),
                 /cancelled/,
               );
               assertions++;
               assert.throws(
                 () =>
-                  native.host.captureConsumedCheckAuthority!(
+                  captureConsumedCheckAuthority(
                     { ...action, limitMs: action.limitMs - 1 },
                     request.signal,
                   ),

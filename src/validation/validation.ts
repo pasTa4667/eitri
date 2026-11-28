@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,11 +13,16 @@ import {
 } from '../workspace.ts';
 import { hasFields, offlineSourceDigest, sameAction } from './action-source.ts';
 import { CheckDispatch } from './dispatch.ts';
+import {
+  consumedBrowserEvidence,
+  simulatedEvidence,
+  workspaceCheckpointEvidence,
+} from './evidence.ts';
+import type { CheckRun } from './evidence.ts';
 import type { CheckAdapter, CheckAllowance } from './dispatch.ts';
 import { ValidationRecords } from './records.ts';
 import { ActionSources } from './source.ts';
 import type {
-  DispatchedCheckExecution,
   OfflineWorkerJournalOptions,
   OfflineWorkspaceOptions,
   WorkerAssociationObservation,
@@ -173,21 +179,28 @@ export class Validation {
       fault: (point, id) => this.options.fault?.(point, id),
     });
   }
-  // Runs the configured check for an admitted tool action. A6 turns this into runCheck.
-  dispatchCheck(
+  // Runs the configured check for an admitted tool action and admits what it returns. The
+  // caller persists evidence, running its guard before each step (ADR-0007).
+  async runCheck(
     id: string,
     action: Action,
     kind: Check['kind'],
     signal: AbortSignal,
-  ): Promise<DispatchedCheckExecution> {
-    return this.dispatch.dispatch(id, action, kind, signal);
-  }
-  // Rechecks a tool action's authority; stops the check when it is no longer current.
-  validateCheckAction(id: string, action: Action) {
-    this.dispatch.validateAction(id, action);
-  }
-  captureConsumedCheckAuthority(id: string, action: Action, signal: AbortSignal) {
-    return this.dispatch.captureConsumedAuthority(id, action, signal);
+  ): Promise<CheckRun> {
+    const checkId = randomUUID();
+    const result = await this.dispatch.dispatch(id, action, kind, signal);
+    const guard = () => {
+      signal.throwIfAborted();
+      this.dispatch.validateAction(id, action);
+    };
+    if (result.type === 'workspace-checkpoint')
+      return workspaceCheckpointEvidence(action, checkId, result, guard);
+    if (result.type === 'consumed-browser')
+      return consumedBrowserEvidence(checkId, result.history, signal, () =>
+        this.dispatch.captureConsumedAuthority(id, action, signal),
+      );
+    if (result.type !== 'completed') return { type: 'stopped', execution: result };
+    return simulatedEvidence(action, checkId, result.check, guard);
   }
   // Settles the action's source; runs inside finishAction's transaction.
   actionFinished(

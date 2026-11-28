@@ -11,8 +11,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { openRunningController } from './running-controller.ts';
-import { NativeCase } from '../../src/native.ts';
-import type { DispatchedCheckExecution } from '../../src/native.ts';
+import type { CheckRun, Validation } from '../../src/validation/index.ts';
 import type { AdmittedCheckRequest, CheckExecution } from '../../src/domain.ts';
 
 const mode = process.argv[2];
@@ -43,21 +42,7 @@ let release!: (result: CheckExecution) => void;
 const pending = new Promise<CheckExecution>((resolve) => {
   release = resolve;
 });
-let settled: DispatchedCheckExecution | undefined;
-const metadata = NativeCase.prototype.metadata;
-let wrapped = false;
-NativeCase.prototype.metadata = async function () {
-  if (!wrapped) {
-    wrapped = true;
-    const check = this.host.check;
-    this.host.check = async (...args) => {
-      const result = await check(...args);
-      settled = result;
-      return result;
-    };
-  }
-  return metadata.call(this);
-};
+let settled: CheckRun | undefined;
 const faux = fauxProvider({ tokensPerSecond: 100000 });
 faux.setResponses([
   fauxAssistantMessage(fauxToolCall('run_check', { kind: 'browser' }), {
@@ -78,6 +63,13 @@ const controller = await openRunningController({
     return pending;
   },
 });
+const validation: Validation = Reflect.get(controller, 'validation');
+const runCheck = validation.runCheck;
+validation.runCheck = async (...args) => {
+  const result = await runCheck.apply(validation, args);
+  settled = result;
+  return result;
+};
 try {
   await controller.command({
     requestId: randomUUID(),
@@ -102,7 +94,7 @@ try {
   await turn();
   await turn();
   assert.equal(request.signal.aborted, true);
-  assert.deepEqual(settled, { type: 'uncertain' });
+  assert.deepEqual(settled, { type: 'stopped', execution: { type: 'uncertain' } });
   assert.equal(now, -1);
   const view = (await controller.snapshot({ selected: request.caseId })).selected!;
   assert.equal(view.case.native, 'ready');
@@ -131,7 +123,6 @@ try {
 } finally {
   now = 1000;
   release({ type: 'infrastructure' });
-  NativeCase.prototype.metadata = metadata;
   await controller.close();
   await rm(directory, { recursive: true, force: true });
 }

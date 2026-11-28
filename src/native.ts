@@ -26,9 +26,7 @@ import type {
   Assessment,
   Case,
   Check,
-  CheckResult,
   ArtifactOutput,
-  NativeRealCheckResult,
   Message,
 } from './domain.ts';
 import {
@@ -39,24 +37,13 @@ import {
   validateOutput,
 } from './artifacts.ts';
 
-import { admitFrozenBrowserConsumedReport } from './frozen-browser.ts';
 import {
-  consumedExpectation,
   executionLimits,
   executionSize,
-  projectRealCheck,
-  realCheckFields,
   protectedTestingSuite,
-  validateCheckpointCheck,
+  readmitStoredCheck,
 } from './validation/index.ts';
-import type {
-  ConsumedCheckAuthority,
-  DispatchedCheckExecution,
-  NativeRealExecutionV1,
-  StoredCheck,
-  StoredRealCheck,
-} from './validation/index.ts';
-export type { DispatchedCheckExecution } from './validation/index.ts';
+import type { CheckEvidence, CheckRun, StoredCheck } from './validation/index.ts';
 
 export type ModelRoute = {
   provider: Provider;
@@ -68,8 +55,12 @@ export type ModelRoute = {
   drainModel?(action: Readonly<Action>): Promise<void>;
 };
 
+// The Validation module, bound to this case (ADR-0007).
+export type CaseValidation = Readonly<{
+  runCheck(action: Action, kind: Check['kind'], signal: AbortSignal): Promise<CheckRun>;
+}>;
+
 export type RuntimeHost = {
-  captureConsumedCheckAuthority?(action: Action, signal: AbortSignal): ConsumedCheckAuthority;
   current(): Case;
   admit(kind: 'model' | 'tool', limit: number): Action;
   permit(action: Action | undefined): void;
@@ -82,12 +73,6 @@ export type RuntimeHost = {
   checkpoint(action: Action, check: Check): void;
   probe(signal: AbortSignal): Promise<string>;
   readFixture?(signal: AbortSignal): Promise<string>;
-  check(
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-  ): Promise<DispatchedCheckExecution>;
-  validateCheckAction(action: Action): void;
   fault(point: string): void;
   changed(): void;
 };
@@ -149,6 +134,7 @@ export class NativeCase {
     route: ModelRoute,
     host: RuntimeHost,
     store: ArtifactStore,
+    validation: CaseValidation,
   ): Promise<NativeCase> {
     const models = createModels({
       authContext: { env: async () => undefined, fileExists: async () => false },
@@ -392,42 +378,10 @@ export class NativeCase {
             ),
             execute: async (args) => {
               const check = await tool(async (signal, action) => {
-                const checkId = randomUUID();
-                const kind = args.kind as Check['kind'];
-                const result = await host.check(action, kind, signal);
-                if (result.type === 'workspace-checkpoint') {
-                  const check = validateCheckpointCheck({
-                    id: checkId,
-                    caseId: action.caseId,
-                    actionId: action.id,
-                    kind: 'checkpoint',
-                    candidate: result.candidate,
-                    configuration: result.configuration,
-                    provenance: structuredClone(result.provenance),
-                    passed: true,
-                    simulated: false,
-                    artifacts: [],
-                  });
-                  return native.serializePublication(() =>
-                    native.persistValidatedCheck(action, check, [], () => {
-                      native.assertOpen();
-                      signal.throwIfAborted();
-                      host.validateCheckAction(action);
-                    }),
-                  );
-                }
-                if (result.type === 'consumed-browser') {
-                  const admission = await native.recordConsumedBrowserCheck(
-                    action,
-                    checkId,
-                    result.history,
-                    signal,
-                  );
-                  if (admission.type === 'unavailable') return fail(`check-${admission.reason}`);
-                  return admission.check;
-                }
-                if (result.type !== 'completed') return result;
-                return native.recordCheck(action, checkId, result.check, signal);
+                const run = await validation.runCheck(action, args.kind as Check['kind'], signal);
+                if (run.type === 'stopped') return run.execution;
+                if (run.type === 'unavailable') return fail(`check-${run.reason}`);
+                return native.publish(action, run);
               });
               if ('type' in check)
                 return {
@@ -532,16 +486,9 @@ export class NativeCase {
       validateArtifact(artifact, caseId);
       if (id !== artifact.id) fail('invalid-artifact-document');
     }
-    for (const [id, check] of Object.entries(value.checks)) {
-      if (check.simulated === false && check.kind === 'checkpoint') {
-        validateCheckpointCheck(check);
-        if (id !== check.id || check.caseId !== caseId) fail('invalid-checkpoint-receipt');
-        checks.push(check);
-        continue;
-      }
-      if (check.simulated === false) {
-        const projected = projectRealCheck(check);
-        if (id !== check.id || check.caseId !== caseId) fail('invalid-check-receipt');
+    for (const [id, stored] of Object.entries(value.checks)) {
+      const { check, output } = readmitStoredCheck(id, stored, caseId);
+      if (output) {
         const artifact = value.artifacts[check.artifacts[0]];
         if (
           !artifact ||
@@ -555,44 +502,8 @@ export class NativeCase {
           fail('artifact-provenance-mismatch');
         const bytes = await this.store.read(artifact);
         validateOutput({ label: artifact.label, mime: artifact.mime, bytes });
-        if (!bytes.equals(Buffer.from(projected.output.bytes))) fail('artifact-integrity');
-        checks.push(projected.check);
-        continue;
+        if (!bytes.equals(Buffer.from(output.bytes))) fail('artifact-integrity');
       }
-      if (
-        Object.keys(check).some(
-          (key) =>
-            ![
-              'id',
-              'caseId',
-              'actionId',
-              'kind',
-              'candidate',
-              'configuration',
-              'passed',
-              'simulated',
-              'artifacts',
-            ].includes(key),
-        ) ||
-        id !== check.id ||
-        !uuid(id) ||
-        check.caseId !== caseId ||
-        !uuid(check.actionId) ||
-        !['baseline', 'checkpoint', 'unit', 'regression', 'build', 'browser'].includes(
-          check.kind,
-        ) ||
-        typeof check.candidate !== 'string' ||
-        !/^[0-9a-f]{40,64}$/.test(check.candidate) ||
-        typeof check.configuration !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(check.configuration) ||
-        typeof check.passed !== 'boolean' ||
-        check.simulated !== true ||
-        !Array.isArray(check.artifacts) ||
-        check.artifacts.length > artifactLimits.checkCount ||
-        !check.artifacts.every(uuid) ||
-        new Set(check.artifacts).size !== check.artifacts.length
-      )
-        fail('invalid-check-receipt');
       checks.push(check);
     }
     return { checks, artifacts };
@@ -658,103 +569,16 @@ export class NativeCase {
     }
     if (total > artifactLimits.checkBytes) fail('artifact-check-limit');
   }
-  async recordCheck(action: Action, checkId: string, result: CheckResult, signal: AbortSignal) {
+  // Persists admitted evidence from the Validation module, then reports the public check.
+  publish(action: Action, evidence: CheckEvidence): Promise<Check> {
+    const guard = () => {
+      this.assertOpen();
+      evidence.guard();
+    };
     return this.serializePublication(() =>
-      this.recordSimulatedCheck(action, checkId, result, signal),
+      this.persistValidatedCheck(action, evidence.check, evidence.outputs, guard),
     );
   }
-  private async recordSimulatedCheck(
-    action: Action,
-    checkId: string,
-    result: CheckResult,
-    signal: AbortSignal,
-  ) {
-    const guard = () => {
-      this.assertOpen();
-      signal.throwIfAborted();
-      this.host.validateCheckAction(action);
-    };
-    guard();
-    if (
-      !result ||
-      Object.keys(result).some(
-        (key) =>
-          !['kind', 'candidate', 'configuration', 'passed', 'simulated', 'outputs'].includes(key),
-      ) ||
-      !uuid(checkId) ||
-      !['baseline', 'checkpoint', 'unit', 'regression', 'build', 'browser'].includes(result.kind) ||
-      typeof result.candidate !== 'string' ||
-      !/^[0-9a-f]{40,64}$/.test(result.candidate) ||
-      typeof result.configuration !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(result.configuration) ||
-      typeof result.passed !== 'boolean' ||
-      result.simulated !== true ||
-      !Array.isArray(result.outputs) ||
-      result.outputs.length > artifactLimits.checkCount
-    )
-      fail('invalid-check-receipt');
-    if (
-      result.outputs.reduce((sum, output) => sum + (output?.bytes?.byteLength ?? Infinity), 0) >
-      artifactLimits.checkBytes
-    )
-      fail('artifact-check-limit');
-    const check: Check = {
-      id: checkId,
-      caseId: action.caseId,
-      actionId: action.id,
-      kind: result.kind,
-      candidate: result.candidate,
-      configuration: result.configuration,
-      passed: result.passed,
-      simulated: true,
-      artifacts: [],
-    };
-    return this.persistValidatedCheck(action, check, result.outputs, guard);
-  }
-
-  async recordConsumedBrowserCheck(
-    action: Action,
-    checkId: string,
-    value: unknown,
-    signal: AbortSignal,
-  ): Promise<NativeRealCheckResult> {
-    this.assertOpen();
-    if (!uuid(checkId)) fail('invalid-check-receipt');
-    const authority =
-      this.host.captureConsumedCheckAuthority?.(action, signal) ??
-      fail('consumed-check-authority-unavailable');
-    const anchor = structuredClone(authority.anchor);
-    const expected = consumedExpectation(anchor);
-    const admission = admitFrozenBrowserConsumedReport(expected, value);
-    if (admission.type === 'blocked') return { type: 'unavailable', reason: admission.reason };
-    const execution: NativeRealExecutionV1 = {
-      version: 1,
-      anchor,
-      history: {
-        state: 'settled',
-        ...anchor.facts,
-        consumedRun: expected.consumedRun,
-        report: admission.report,
-      },
-    };
-    if (executionSize(execution) > executionLimits.executionBytes) fail('check-execution-limit');
-    const check: StoredRealCheck = {
-      id: checkId,
-      ...realCheckFields(anchor, admission),
-      artifacts: [],
-      execution,
-    };
-    const guard = () => {
-      this.assertOpen();
-      signal.throwIfAborted();
-      authority.assertCurrent();
-    };
-    return this.serializePublication(async () => {
-      await this.persistValidatedCheck(action, check, admission.outputs, guard);
-      return { type: 'recorded', check: projectRealCheck(check).check };
-    });
-  }
-
   private assertOpen() {
     if (this.closing) fail('native-closed');
   }
@@ -836,7 +660,9 @@ export class NativeCase {
     }, context);
     guard();
     const publicCheck =
-      check.simulated || check.kind === 'checkpoint' ? check : projectRealCheck(check).check;
+      check.simulated || check.kind === 'checkpoint'
+        ? check
+        : readmitStoredCheck(check.id, check, check.caseId).check;
     await this.note(`check-${check.id}`, 'eitri.check', publicCheck);
     this.host.fault('after-check-receipt');
     guard();
