@@ -95,7 +95,7 @@ T0 baseline + test layout + architecture test
 - [ ] **Checkpoint B** (automated gates verified; size/criterion decisions I1–I2 approved; native smoke, checkpoint sign-off and merges pending)
 
 ### Phase C: Contained browser validator
-- [ ] C1a: Docker client seam and CLI adapter, with adapter tests
+- [x] C1a: Docker client seam and CLI adapter, with adapter tests
 - [ ] C1b: Migrate test fakes from `PATH`/`Reflect` patches to the in-memory adapter
 - [ ] C2: Extract the observation protocol as a pure module
 - [ ] C3: Extract the run journal

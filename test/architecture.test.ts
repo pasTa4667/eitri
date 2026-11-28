@@ -60,6 +60,16 @@ test('modules are reached only through their index.ts', async () => {
   assert.deepEqual(violations, []);
 });
 
+// The Docker client is a trusted seam for tests only: production validation always gets the CLI default.
+test('src/validation/ never passes a Docker client to the browser validator', async () => {
+  const violations: string[] = [];
+  for (const file of await sources('src/validation')) {
+    const text = await readFile(posix.join(root, file), 'utf8');
+    if (/\bdocker\b|DockerClient|dockerCli/.test(text)) violations.push(file);
+  }
+  assert.deepEqual(violations, []);
+});
+
 test('src/ reads nothing new from prototypes/ or scripts/', async () => {
   const references = new Set<string>();
   for (const file of await sources('src')) {

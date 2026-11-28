@@ -331,19 +331,20 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - `FrozenBrowserValidator.open` and its static readers accept an optional trusted `docker` client, following the `reconcileGeneratedStageDocker` `client` precedent. If none is given, the CLI adapter is used.
 
 **Acceptance criteria:**
-- [ ] The CLI adapter has its own tests:
+- [x] The CLI adapter has its own tests:
   - `--context orbstack` prefix;
   - env limited to `PATH`/`HOME`;
   - deadline → `client-timeout`;
   - abort → `client-aborted`;
   - stdout/stderr overflow → `client-overflow`;
   - spawn error → `client-error`.
-- [ ] The architecture test asserts that `src/validation/` never passes a `docker` client.
-- [ ] Existing frozen-browser suites pass unmodified, still through the `PATH` fake.
+- [x] The architecture test asserts that `src/validation/` never passes a `docker` client.
+- [x] Existing frozen-browser suites pass unmodified, still through the `PATH` fake.
 
 **Verification:**
-- [ ] Focused: `node --test test/containment/browser/docker-cli.test.ts test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/containment/browser/docker-cli.test.ts test/frozen-browser*.test.ts`
+- [x] `npm run verify` is green.
+- Done: the static readers `readConsumedReport` and `readHistoricalSelection` never reach Docker, so only `open` and `reconcileConsumed` take the client. The validator keeps a private `client` wrapper (forward-guard deadline narrowing) so the existing `Reflect` patches still work until C1b.
 
 **Dependencies:** Checkpoint B (or T0 if run in parallel)
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/docker-cli.ts` (new), `test/containment/browser/docker-cli.test.ts` (new), `test/architecture.test.ts`

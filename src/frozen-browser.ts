@@ -3,7 +3,6 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
 import { checksum, validateOutput } from './artifacts.ts';
@@ -15,6 +14,8 @@ import {
 } from '../scripts/profile-reconciliation/application.mjs';
 import { digest, fail, uuid } from './domain.ts';
 import { caseId, gitRevision, sha256, virtualPath } from './workspace.ts';
+import { dockerCli } from './containment/browser/index.ts';
+import type { DockerClient, DockerResult } from './containment/browser/index.ts';
 import type { WorkspaceStore, FrozenRevision, CaseId, Sha256 } from './workspace.ts';
 import {
   namespaceChrootPolicy,
@@ -378,12 +379,6 @@ type Assets = {
   policy: Buffer;
   application: Buffer;
 };
-type ClientResult =
-  | { kind: 'exited'; status: number; stdout: Buffer; stderr: Buffer }
-  | {
-      kind: 'lost';
-      code: 'client-error' | 'client-aborted' | 'client-timeout' | 'client-overflow';
-    };
 
 async function guardJournalFiles(
   directory: string,
@@ -1812,6 +1807,8 @@ const runSchema =
 /** Borrows WorkspaceStore. Requires one trusted owner and no malicious same-UID writers.
  * SQLite FULL sync covers process crashes, not an independently verified power-loss guarantee.
  * COPY reservations bound supplied inputs, not shared daemon disk or resolver traffic.
+ * The optional `docker` client is a trusted seam (like reconcileGeneratedStageDocker's `client`):
+ * set only by trusted code, never by configuration or model input. It defaults to the OrbStack CLI.
  */
 export class FrozenBrowserValidator {
   private directory: string;
@@ -1844,9 +1841,11 @@ export class FrozenBrowserValidator {
   private reads = new Set<Promise<RecoveryInventory>>();
   private closing: Promise<void> | null = null;
   private broken = false;
+  private docker: DockerClient;
   private constructor(
     directory: string,
     workspace: WorkspaceStore,
+    docker: DockerClient,
     db: DatabaseSync,
     meta: Meta,
     records: JournalRecord[],
@@ -1856,6 +1855,7 @@ export class FrozenBrowserValidator {
   ) {
     this.directory = directory;
     this.workspace = workspace;
+    this.docker = docker;
     this.db = db;
     this.meta = meta;
     this.records = records;
@@ -1867,29 +1867,34 @@ export class FrozenBrowserValidator {
   static open(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     mode: 'journal-only';
     expectedIdentity?: FrozenBrowserJournalIdentity;
   }): Promise<FrozenBrowserJournal>;
   static open(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     mode: 'acceptance-only';
     expectedIdentity: FrozenBrowserJournalIdentity;
   }): Promise<FrozenBrowserAcceptanceJournal>;
   static open(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     mode: 'consumption-only';
     expectedIdentity: FrozenBrowserJournalIdentity;
   }): Promise<FrozenBrowserConsumptionJournal>;
   static open(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     expectedIdentity?: FrozenBrowserJournalIdentity;
   }): Promise<FrozenBrowserValidator>;
   static async open(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     mode?: 'journal-only' | 'acceptance-only' | 'consumption-only';
     expectedIdentity?: FrozenBrowserJournalIdentity;
   }): Promise<
@@ -1919,6 +1924,7 @@ export class FrozenBrowserValidator {
     const validator = await FrozenBrowserValidator.acquireJournal({
       workspace,
       directory: resolve(options.directory),
+      docker: options.docker,
       expectedIdentity,
       storage: mode === undefined ? 'create-or-open' : 'existing-only',
     });
@@ -1975,6 +1981,7 @@ export class FrozenBrowserValidator {
     options: Readonly<{
       workspace: WorkspaceStore;
       directory: string;
+      docker?: DockerClient;
       expectedIdentity: FrozenBrowserJournalIdentity;
       consumedRun: FrozenBrowserConsumedRunKey;
     }>,
@@ -2003,6 +2010,7 @@ export class FrozenBrowserValidator {
     const validator = await FrozenBrowserValidator.acquireJournal({
       workspace,
       directory,
+      docker: options.docker,
       expectedIdentity,
       storage: 'existing-only',
     });
@@ -2161,17 +2169,20 @@ export class FrozenBrowserValidator {
   private static acquireJournal(options: {
     workspace: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     expectedIdentity?: FrozenBrowserJournalIdentity;
     storage: 'create-or-open' | 'existing-only';
   }): Promise<FrozenBrowserValidator>;
   private static async acquireJournal(options: {
     workspace?: WorkspaceStore;
     directory: string;
+    docker?: DockerClient;
     expectedIdentity?: FrozenBrowserJournalIdentity;
     storage: 'create-or-open' | 'existing-only';
     historical?: true;
   }): Promise<FrozenBrowserValidator | HistoricalJournal> {
-    const { workspace, directory, expectedIdentity, storage, historical } = options;
+    const { workspace, directory, docker, expectedIdentity, storage, historical } = options;
+    if (docker !== undefined && typeof docker !== 'function') fail('invalid-docker-client');
     if (owners.has(directory)) fail('validator-already-open');
     owners.add(directory);
     let db: DatabaseSync | undefined;
@@ -2463,6 +2474,7 @@ export class FrozenBrowserValidator {
       const validator = new FrozenBrowserValidator(
         directory,
         workspace!,
+        docker ?? dockerCli(),
         db,
         meta,
         records,
@@ -2931,62 +2943,9 @@ export class FrozenBrowserValidator {
     signal?: AbortSignal,
     input?: Buffer,
     stdoutLimit = limits.control,
-  ): Promise<ClientResult> {
+  ): Promise<DockerResult> {
     if (signal) deadline = Math.min(deadline, this.forwardGuards.get(signal)?.() ?? deadline);
-    if (signal?.aborted) return Promise.resolve({ kind: 'lost', code: 'client-aborted' });
-    if (deadline <= Date.now()) return Promise.resolve({ kind: 'lost', code: 'client-timeout' });
-    return new Promise((resolveResult) => {
-      const child = spawn('docker', ['--context', 'orbstack', ...args], {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      let lost: Extract<ClientResult, { kind: 'lost' }>['code'] | null = null;
-      const stdout: Buffer[] = [],
-        stderr: Buffer[] = [];
-      let outBytes = 0,
-        errBytes = 0;
-      const stop = (code: NonNullable<typeof lost>) => {
-        lost ??= code;
-        child.kill('SIGKILL');
-      };
-      const remaining = deadline - Date.now();
-      const timer = remaining > 0 ? setTimeout(() => stop('client-timeout'), remaining) : undefined;
-      if (remaining <= 0) stop('client-timeout');
-      const abort = () => stop('client-aborted');
-      signal?.addEventListener('abort', abort, { once: true });
-      child.stdout.on('data', (bytes: Buffer) => {
-        outBytes += bytes.length;
-        if (outBytes > stdoutLimit) stop('client-overflow');
-        else stdout.push(bytes);
-      });
-      child.stderr.on('data', (bytes: Buffer) => {
-        errBytes += bytes.length;
-        if (errBytes > limits.stderr) stop('client-overflow');
-        else stderr.push(bytes);
-      });
-      child.on('error', () => {
-        lost ??= 'client-error';
-      });
-      child.stdin.on('error', () => {
-        lost ??= 'client-error';
-        child.kill('SIGKILL');
-      });
-      child.on('close', (status, killed) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        if (lost) resolveResult({ kind: 'lost', code: lost });
-        else if (killed || status === null) resolveResult({ kind: 'lost', code: 'client-error' });
-        else
-          resolveResult({
-            kind: 'exited',
-            status,
-            stdout: Buffer.concat(stdout),
-            stderr: Buffer.concat(stderr),
-          });
-      });
-      if (signal?.aborted) abort();
-      child.stdin.end(input);
-    });
+    return this.docker({ args, deadline, signal, input, stdoutLimit, stderrLimit: limits.stderr });
   }
   private async checked(args: string[], deadline: number, signal?: AbortSignal): Promise<Buffer> {
     if (signal) this.forwardGuards.get(signal)?.();
