@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { Controller } from '../src/controller.ts';
+import { Validation } from '../src/validation/index.ts';
 import { runNativeLiveTestingProbe } from '../prototypes/pi-native-repair.mjs';
 import { streamNativeLiveProbe } from '../prototypes/pi-native-stream.mjs';
 import { validateNativeDiagnostic } from '../prototypes/pi-native-diagnostics.mjs';
@@ -99,7 +99,7 @@ for (const fault of [
         throw new Error('private-consumption-error');
       });
       if (fault === 'native-settlement')
-        t.mock.method(Controller.prototype, 'dispatchCheck', async () => {
+        t.mock.method(Validation.prototype, 'dispatchCheck', async () => {
           throw new Error('private-dispatch-error');
         });
       const helpers = [],

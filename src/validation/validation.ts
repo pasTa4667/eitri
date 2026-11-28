@@ -11,8 +11,12 @@ import {
   workspaceLimits,
 } from '../workspace.ts';
 import { hasFields, offlineSourceDigest, sameAction } from './action-source.ts';
+import { CheckDispatch } from './dispatch.ts';
+import type { CheckAdapter, CheckAllowance } from './dispatch.ts';
 import { ValidationRecords } from './records.ts';
+import { ActionSources } from './source.ts';
 import type {
+  DispatchedCheckExecution,
   OfflineWorkerJournalOptions,
   OfflineWorkspaceOptions,
   WorkerAssociationObservation,
@@ -21,13 +25,14 @@ import type {
   WorkerExecutionFactsObservation,
 } from './types.ts';
 import { WorkerJournal } from './worker-journal.ts';
-import type { Case } from '../domain.ts';
+import type { Action, Case, Check, CheckExecution } from '../domain.ts';
 
 export type ValidationOptions = {
   offlineWorkspace?: OfflineWorkspaceOptions;
   offlineWorkerJournal?: OfflineWorkerJournalOptions;
   offlineWorkerAcceptance?: true;
   offlineWorkerConsumption?: true;
+  check?: CheckAdapter;
   fault?: (point: string, caseId: string) => void;
 };
 
@@ -42,6 +47,10 @@ export type ValidationPorts = Readonly<{
   actionRecord(caseId: string, actionId: string): string | undefined;
   // Session transition after the workspace binding becomes uncertain; runs inside transaction().
   park(caseId: string, reason: string): void;
+  // Today's checkAllowance: authenticates a live tool action and charges the case.
+  authorize(caseId: string, action: Action, signal?: AbortSignal): CheckAllowance;
+  // The check-stop session transition; always reports an uncertain execution.
+  stop(caseId: string, action: Action, reason: string): CheckExecution;
   // A worker scope finished draining; Controller re-evaluates workflow settle.
   workerDrained(): void;
 }>;
@@ -120,10 +129,11 @@ export function normalizeValidationOptions<O extends ValidationOptions>(options:
 }
 
 export class Validation {
-  // Transitional during Phase A: Controller code that has not moved yet still reaches these.
-  records: ValidationRecords;
-  workspaces?: WorkspaceStore;
-  workers: WorkerJournal;
+  private records: ValidationRecords;
+  private workspaces?: WorkspaceStore;
+  private workers: WorkerJournal;
+  private sources: ActionSources;
+  private dispatch: CheckDispatch;
   private queue: Promise<unknown> = Promise.resolve();
   private directory: string;
   private db: DatabaseSync;
@@ -147,6 +157,46 @@ export class Validation {
       workspaces: () => this.workspaces!,
       drained: () => ports.workerDrained(),
     });
+    const sources = (this.sources = new ActionSources(this.records, {
+      closing: () => ports.closing(),
+      serial: (work) => this.serial(work),
+      workspaces: () => this.workspaces!,
+      park: (id, error) => this.parkWorkspace(id, error),
+      authorize: (id, action, signal) => ports.authorize(id, action, signal),
+      fault: (point, id) => this.options.fault?.(point, id),
+    }));
+    this.dispatch = new CheckDispatch(options, this.records, sources, this.workers, {
+      serial: (work) => this.serial(work),
+      workspaces: () => this.workspaces!,
+      authorize: (id, action, signal) => ports.authorize(id, action, signal),
+      stop: (id, action, reason) => ports.stop(id, action, reason),
+      fault: (point, id) => this.options.fault?.(point, id),
+    });
+  }
+  // Runs the configured check for an admitted tool action. A6 turns this into runCheck.
+  dispatchCheck(
+    id: string,
+    action: Action,
+    kind: Check['kind'],
+    signal: AbortSignal,
+  ): Promise<DispatchedCheckExecution> {
+    return this.dispatch.dispatch(id, action, kind, signal);
+  }
+  // Rechecks a tool action's authority; stops the check when it is no longer current.
+  validateCheckAction(id: string, action: Action) {
+    this.dispatch.validateAction(id, action);
+  }
+  captureConsumedCheckAuthority(id: string, action: Action, signal: AbortSignal) {
+    return this.dispatch.captureConsumedAuthority(id, action, signal);
+  }
+  // Settles the action's source; runs inside finishAction's transaction.
+  actionFinished(
+    action: Action,
+    c: Case,
+    uncertain: boolean,
+    failed: boolean | 'sign-in-required',
+  ) {
+    this.records.finishSource(action, c, uncertain, failed);
   }
   inspectWorkerAssociation(id: string, actionId: string): Promise<WorkerAssociationObservation> {
     return this.workers.inspectAssociation(id, actionId);
@@ -183,8 +233,15 @@ export class Validation {
         state: 'planned',
       });
   }
-  drained(): Promise<unknown> {
-    return this.queue;
+  // Close step 1: revoke every live worker scope.
+  revokeWorkers() {
+    this.workers.revokeAll();
+  }
+  // Close step 2: wait for the workspace queue, then worker drains and inspections. True
+  // when a drain awaited here rejected; the sticky failure is read through drainState().
+  async drain(): Promise<boolean> {
+    await this.queue;
+    return this.workers.drain();
   }
   close(): Promise<void> | undefined {
     return this.workspaces?.close();

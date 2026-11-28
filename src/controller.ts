@@ -4,36 +4,16 @@ import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { workspaceLimits, caseId, requestId, sha256 } from './workspace.ts';
-import type { BaselineFile, BrokerEdit, GitRevision, SavedReceipt } from './workspace.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from './frozen-browser.ts';
-import type {
-  FrozenBrowserAcceptance,
-  FrozenBrowserAdmissionObservation,
-  FrozenBrowserConsumption,
-} from './frozen-browser.ts';
 import { NativeCase } from './native.ts';
-import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
-import {
-  Validation,
-  normalizeValidationOptions,
-  WorkerExecutionScope,
-  captureWorkerExecutionAnchor,
-  checkpointEvidence,
-  hasFields,
-  parseCheckExecution,
-  sameAction,
-  sourceAuthorityValue,
-} from './validation/index.ts';
+import type { ModelRoute } from './native.ts';
+import { Validation, normalizeValidationOptions } from './validation/index.ts';
 import type {
-  NativeExecutionAnchor,
   OfflineActionWorkspace,
   OfflineWorkerJournalOptions,
   OfflineWorkspaceOptions,
   WorkerAssociationObservation,
   WorkerConsumedAdmissionObservation,
   WorkerConsumedHistoryObservation,
-  WorkerExecutionCapture,
   WorkerExecutionFactsObservation,
 } from './validation/index.ts';
 export type {
@@ -153,6 +133,8 @@ export class Controller {
         this.save(c);
       },
       workerDrained: () => this.settleWorkflow(),
+      authorize: (id, action, signal) => this.checkAllowance(id, action, signal),
+      stop: (id, action, reason) => this.stopCheck(id, action, reason),
     });
     this.options = options;
     let last = 0;
@@ -255,184 +237,6 @@ export class Controller {
     actionId: string,
   ): Promise<WorkerConsumedAdmissionObservation> {
     return this.validation.inspectWorkerConsumedAdmission(id, actionId);
-  }
-  // The WorkerExecutionScope admission observer; dispatchCheck (A5b) still creates scopes here.
-  private retainWorkerExecutionFacts(
-    capture: WorkerExecutionCapture,
-    observation: FrozenBrowserAdmissionObservation,
-  ): undefined {
-    return this.validation.workers.retainFacts(capture, observation);
-  }
-  private captureConsumedCheckAuthority(id: string, supplied: Action, signal: AbortSignal) {
-    const action = structuredClone(supplied);
-    const capture = () => {
-      const { c } = this.checkAllowance(id, action, signal);
-      const source = this.validation.records.source(id, action.id);
-      if (
-        source.state !== 'selected' ||
-        !sameAction(source.action, action) ||
-        (source.kind !== 'baseline' && source.kind !== 'browser') ||
-        !source.workerIntent ||
-        !source.workerExecutionFacts
-      )
-        return fail('consumed-check-authority-unavailable');
-      const workspace = this.validation.records.binding(id);
-      const revision =
-        source.kind === 'baseline'
-          ? (c.base ?? (workspace.state === 'ready' ? workspace.baseRevision : null))
-          : c.candidate;
-      if (!revision || source.frozen.revision !== revision) fail('consumed-check-revision-changed');
-      const binding = this.validation.records.workerJournalBinding();
-      const anchor: NativeExecutionAnchor = {
-        action,
-        kind: source.kind,
-        frozen: source.frozen,
-        intent: source.workerIntent,
-        binding: {
-          version: 1,
-          ownerId: binding.ownerId,
-          configurationDigest: binding.configurationDigest,
-        },
-        facts: source.workerExecutionFacts,
-      };
-      return structuredClone({ anchor, source, binding });
-    };
-    const original = capture();
-    return {
-      anchor: structuredClone(original.anchor),
-      assertCurrent: () => {
-        if (!isDeepStrictEqual(capture(), original)) fail('consumed-check-authority-changed');
-      },
-    };
-  }
-  private sourceAuthority(id: string, action: Action, signal: AbortSignal, live: () => boolean) {
-    if (!live()) fail('action-source-revoked');
-    const { c } = this.checkAllowance(id, action, signal);
-    if (c.status !== 'running') fail('check-dispatch-denied');
-    return c;
-  }
-  private async selectActionSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<OfflineActionWorkspace> {
-    return this.validation.serial(async () => {
-      this.sourceAuthority(id, action, signal, live);
-      if (this.validation.records.hasSource(action.id)) fail('action-source-already-selected');
-      const workspace = await this.validation.workspaces!.inspect(caseId(id)).catch((error) => {
-        this.validation.parkWorkspace(id, error);
-        throw error;
-      });
-      this.sourceAuthority(id, action, signal, live);
-      const binding = this.validation.records.binding(id);
-      if (
-        binding.state !== 'ready' ||
-        workspace.state !== 'ready' ||
-        workspace.repositoryId !== binding.repositoryId ||
-        workspace.baseRevision !== binding.baseRevision
-      ) {
-        this.validation.parkWorkspace(id, new ControlError('workspace-binding-not-ready'));
-        return fail('workspace-binding-not-ready');
-      }
-      this.validation.records.saveSource({
-        action: { ...action },
-        kind,
-        state: 'selecting',
-        expected: workspace.checkpoint,
-      });
-      this.options.fault?.('after-source-selection-intent', id);
-      const frozen = await this.validation
-        .workspaces!.freeze(caseId(id), workspace.checkpoint.revision)
-        .catch((error) => {
-          this.validation.parkWorkspace(id, error);
-          throw error;
-        });
-      this.options.fault?.('after-source-freeze', id);
-      this.sourceAuthority(id, action, signal, live);
-      this.validation.records.saveSource({
-        action: { ...action },
-        kind,
-        state: 'selected',
-        frozen,
-      });
-      this.options.fault?.('after-source-selection-receipt', id);
-      return Object.freeze({
-        selection: Object.freeze({ ...frozen }),
-        readSelected: () => this.readSelectedSource(id, action, kind, signal, live),
-        edit: (expected: GitRevision, input: Omit<BrokerEdit, 'requestId'>) =>
-          this.editActionSource(id, action, kind, expected, input, signal, live),
-      });
-    });
-  }
-  private selectedSource(id: string, action: Action, kind: Check['kind']) {
-    const source = this.validation.records.source(id, action.id);
-    if (source.state !== 'selected' || source.kind !== kind || !sameAction(source.action, action))
-      return fail('action-source-not-selected');
-    return source.frozen;
-  }
-  private async readSelectedSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<readonly BaselineFile[]> {
-    return this.validation.serial(async () => {
-      this.sourceAuthority(id, action, signal, live);
-      let files: readonly BaselineFile[];
-      try {
-        files = await this.validation.workspaces!.readFrozen(
-          this.selectedSource(id, action, kind),
-          signal,
-        );
-      } catch (error) {
-        if (!signal.aborted && !this.closing) this.validation.parkWorkspace(id, error);
-        throw error;
-      }
-      this.sourceAuthority(id, action, signal, live);
-      return files;
-    });
-  }
-  private async editActionSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    expected: GitRevision,
-    input: Omit<BrokerEdit, 'requestId'>,
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<SavedReceipt> {
-    if (
-      !input ||
-      !hasFields(input, ['virtualPath', 'expectedHash', 'bytes']) ||
-      !(input.bytes instanceof Uint8Array) ||
-      input.bytes.byteLength > workspaceLimits.fileBytes
-    )
-      return fail('workspace-file-size-limit');
-    const copied: BrokerEdit = {
-      virtualPath: input.virtualPath,
-      expectedHash: input.expectedHash,
-      bytes: Buffer.from(input.bytes),
-      requestId: requestId(randomUUID()),
-    };
-    return this.validation.serial(async () => {
-      if (this.sourceAuthority(id, action, signal, live).phase !== 'implementation')
-        fail('workspace-edit-phase-denied');
-      this.selectedSource(id, action, kind);
-      let receipt: SavedReceipt;
-      try {
-        receipt = await this.validation.workspaces!.edit(caseId(id), expected, copied);
-      } catch (error) {
-        const workspace = await this.validation.workspaces!.inspect(caseId(id)).catch(() => null);
-        if (!workspace || workspace.state !== 'ready') this.validation.parkWorkspace(id, error);
-        throw error;
-      }
-      this.options.fault?.('after-source-edit-effect', id);
-      this.sourceAuthority(id, action, signal, live);
-      return receipt;
-    });
   }
   private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -762,10 +566,11 @@ export class Controller {
             ...(this.options.readFixture
               ? { readFixture: (signal: AbortSignal) => this.options.readFixture!(id, signal) }
               : {}),
-            check: (action, kind, signal) => this.dispatchCheck(id, action, kind, signal),
-            validateCheckAction: (action) => this.validateCheckAction(id, action),
+            check: (action, kind, signal) =>
+              this.validation.dispatchCheck(id, action, kind, signal),
+            validateCheckAction: (action) => this.validation.validateCheckAction(id, action),
             captureConsumedCheckAuthority: (action, signal) =>
-              this.captureConsumedCheckAuthority(id, action, signal),
+              this.validation.captureConsumedCheckAuthority(id, action, signal),
             fault: (point) => this.options.fault?.(point, id),
             changed: this.changed,
           },
@@ -907,18 +712,6 @@ export class Controller {
       c.version === completion.version
     );
   }
-  private validateCheckAction(id: string, action: Action) {
-    try {
-      this.checkAllowance(id, action);
-    } catch (error) {
-      this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-      throw error;
-    }
-  }
   private stopCheck(id: string, action: Action, reason: string): CheckExecution {
     if (this.closing) return { type: 'uncertain' };
     const stopped = this.transaction(() => {
@@ -940,336 +733,6 @@ export class Controller {
     }
     return { type: 'uncertain' };
   }
-  private async dispatchCheck(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-  ): Promise<DispatchedCheckExecution> {
-    let request: AdmittedCheckRequest;
-    let source: OfflineActionWorkspace | undefined;
-    const edits: SavedReceipt[] = [];
-    let live = true;
-    let workerScope: WorkerExecutionScope | undefined;
-    let callbackSettled = false;
-    const consumption: {
-      observation:
-        | { state: 'not-completed' | 'failed' }
-        | { state: 'completed'; value: FrozenBrowserConsumption };
-    } = { observation: { state: 'not-completed' } };
-    const callback = this.options.check;
-    const revoke = () => {
-      live = false;
-      if (workerScope) this.validation.workers.revoke(action, workerScope);
-    };
-    try {
-      this.options.fault?.('before-check-dispatch', id);
-      let allowance = this.checkAllowance(id, action, signal);
-      if (allowance.c.status !== 'running') fail('check-dispatch-denied');
-      if (!callback) return this.stopCheck(id, action, 'validation-not-configured');
-      if (this.options.offlineWorkspace) {
-        source = await this.selectActionSource(id, action, kind, signal, () => live);
-        if (kind === 'checkpoint') {
-          const selected = source;
-          source = Object.freeze({
-            ...selected,
-            edit: async (expected, input) => {
-              const receipt = await selected.edit(expected, input);
-              edits.push(structuredClone(receipt));
-              return receipt;
-            },
-          });
-        }
-        allowance = this.checkAllowance(id, action, signal);
-      }
-      const { c, remainingMs } = allowance;
-      if (c.status !== 'running') fail('check-dispatch-denied');
-      if (this.options.offlineWorkerJournal && (kind === 'baseline' || kind === 'browser')) {
-        const selected = this.validation.records.source(id, action.id);
-        if (selected.state !== 'selected' || selected.workerIntent)
-          return fail('invalid-worker-intent');
-        const workerRequest = frozenBrowserRequest({
-          frozen: selected.frozen,
-          action: { caseId: id, actionId: action.id, epoch: action.epoch },
-          scenarioId: this.options.offlineWorkspace!.workerScenarioId!,
-          role: kind === 'baseline' ? 'baseline' : 'candidate',
-          allowanceMs: Math.min(60_000, remainingMs),
-        });
-        this.validation.records.saveSource({
-          ...selected,
-          workerIntent: { request: workerRequest, requestDigest: digest(workerRequest) },
-        });
-        this.options.fault?.('after-worker-intent', id);
-        if (this.options.offlineWorkerAcceptance) {
-          const retained = sourceAuthorityValue(this.validation.records.source(id, action.id));
-          const assertCurrentAuthority = (): true => {
-            this.sourceAuthority(id, action, signal, () => live);
-            if (
-              !isDeepStrictEqual(
-                sourceAuthorityValue(this.validation.records.source(id, action.id)),
-                retained,
-              )
-            )
-              fail('worker-acceptance-source-changed');
-            return true;
-          };
-          if (this.options.offlineWorkerConsumption) {
-            const capture = captureWorkerExecutionAnchor(
-              this.validation.records.source(id, action.id),
-              this.validation.records.workerJournalBinding(),
-            );
-            workerScope = new WorkerExecutionScope(
-              workerRequest,
-              () =>
-                this.validation.serial(async () => {
-                  assertCurrentAuthority();
-                  const binding = this.options.offlineWorkerJournal!;
-                  return FrozenBrowserValidator.open({
-                    directory: binding.directory,
-                    workspace: this.validation.workspaces!,
-                    mode: 'consumption-only',
-                    expectedIdentity: {
-                      ownerId: binding.ownerId,
-                      configurationDigest: sha256(binding.configurationDigest),
-                    },
-                  });
-                }),
-              () => {
-                assertCurrentAuthority();
-                return this.checkAllowance(id, action, signal).remainingMs;
-              },
-              (observation) => this.retainWorkerExecutionFacts(capture, observation),
-            );
-            this.validation.workers.scopes.set(action, workerScope);
-            source = Object.freeze({
-              ...source!,
-              workerAcceptance: Object.freeze({ accept: workerScope.accept }),
-              workerConsumption: Object.freeze({
-                consume: () => {
-                  const observed = workerScope!.consume().then(
-                    (value) => {
-                      if (consumption.observation.state !== 'failed')
-                        consumption.observation = {
-                          state: 'completed',
-                          value: structuredClone(value),
-                        };
-                      return value;
-                    },
-                    (error: unknown) => {
-                      consumption.observation = { state: 'failed' };
-                      throw error;
-                    },
-                  );
-                  void observed.catch(() => {});
-                  return observed;
-                },
-              }),
-            });
-          } else
-            source = Object.freeze({
-              ...source!,
-              workerAcceptance: Object.freeze({
-                accept: () =>
-                  this.validation.serial(async () => {
-                    assertCurrentAuthority();
-                    const binding = this.options.offlineWorkerJournal!;
-                    const journal = await FrozenBrowserValidator.open({
-                      directory: binding.directory,
-                      workspace: this.validation.workspaces!,
-                      mode: 'acceptance-only',
-                      expectedIdentity: {
-                        ownerId: binding.ownerId,
-                        configurationDigest: sha256(binding.configurationDigest),
-                      },
-                    });
-                    let accepted: FrozenBrowserAcceptance;
-                    try {
-                      assertCurrentAuthority();
-                      accepted = await journal.accept(workerRequest, assertCurrentAuthority);
-                      assertCurrentAuthority();
-                    } finally {
-                      await journal.close();
-                    }
-                    assertCurrentAuthority();
-                    return accepted;
-                  }),
-              }),
-            });
-        }
-      }
-      const entry = this.checkAllowance(id, action, signal);
-      if (entry.c.status !== 'running') fail('check-dispatch-denied');
-      request = Object.freeze({
-        caseId: id,
-        actionId: action.id,
-        epoch: action.epoch,
-        kind,
-        deadlineAt: entry.deadlineAt,
-        remainingMs: entry.remainingMs,
-        signal,
-      });
-    } catch (error) {
-      revoke();
-      return this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-    }
-    let execution: CheckCallbackResult;
-    let abort!: () => void;
-    let workerAbort!: () => void;
-    try {
-      const interrupted = new Promise<never>((_resolve, reject) => {
-        abort = () => {
-          if (callbackSettled) return;
-          revoke();
-          try {
-            this.stopCheck(id, action, 'check-allowance-exhausted');
-          } catch (error) {
-            reject(error);
-            return;
-          }
-          reject(new ControlError('check-allowance-exhausted'));
-        };
-        workerAbort = () => {
-          if (callbackSettled) return;
-          live = false;
-          reject(new ControlError('action-source-revoked'));
-        };
-        signal.addEventListener('abort', abort, { once: true });
-        workerScope?.signal.addEventListener('abort', workerAbort, { once: true });
-      });
-      if (signal.aborted) {
-        abort();
-        await interrupted;
-      }
-      const result: unknown = await Promise.race([
-        (async () => {
-          try {
-            if (!live) fail('action-source-revoked');
-            return await (source ? callback(request, source) : callback(request));
-          } finally {
-            callbackSettled = true;
-            revoke();
-          }
-        })(),
-        interrupted,
-      ]);
-      try {
-        execution = parseCheckExecution(result, kind);
-      } catch {
-        return this.stopCheck(id, action, 'invalid-check-execution');
-      }
-    } catch {
-      return signal.aborted
-        ? { type: 'uncertain' }
-        : this.stopCheck(id, action, 'check-callback-failed');
-    } finally {
-      revoke();
-      signal.removeEventListener('abort', abort);
-      workerScope?.signal.removeEventListener('abort', workerAbort);
-    }
-    try {
-      this.checkAllowance(id, action, signal);
-    } catch (error) {
-      return this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-    }
-    switch (execution.type) {
-      case 'workspace-checkpoint': {
-        try {
-          if (!source || kind !== 'checkpoint' || edits.length !== 1)
-            return fail('checkpoint-edit-required');
-          const selected = source.selection;
-          const evidence = await this.validation.serial(() =>
-            checkpointEvidence(
-              this.validation.workspaces!,
-              this.validation.records.binding(id).repositoryId,
-              selected,
-              edits[0],
-              execution.configuration,
-              signal,
-              () => {
-                const { c } = this.checkAllowance(id, action, signal);
-                if (
-                  c.phase !== 'implementation' ||
-                  !isDeepStrictEqual(this.selectedSource(id, action, kind), selected)
-                )
-                  fail('checkpoint-source-changed');
-              },
-            ),
-          );
-          return { type: 'workspace-checkpoint', ...evidence };
-        } catch (error) {
-          return this.stopCheck(
-            id,
-            action,
-            error instanceof ControlError ? error.code : 'checkpoint-verification-failed',
-          );
-        }
-      }
-      case 'consumed-browser': {
-        try {
-          if (!workerScope) return fail('consumed-check-scope-required');
-          await this.validation.workers.revoke(action, workerScope);
-          if (consumption.observation.state !== 'completed')
-            return fail('consumed-check-consumption-required');
-          const authority = this.captureConsumedCheckAuthority(id, action, signal);
-          const delivered = consumption.observation.value;
-          if (
-            !isDeepStrictEqual(authority.anchor.facts.consumedRun, {
-              acceptanceId: delivered.acceptanceId,
-              runId: delivered.run.runId,
-              requestDigest: delivered.run.requestDigest,
-            })
-          )
-            fail('consumed-check-consumption-mismatch');
-          const binding = this.validation.records.workerJournalBinding();
-          const acquisition = this.validation.serial(async () => {
-            authority.assertCurrent();
-            if (this.validation.workers.scopes.size !== 0) fail('worker-history-busy');
-            const history = await FrozenBrowserValidator.readConsumedReport({
-              directory: binding.directory,
-              expectedIdentity: {
-                ownerId: binding.ownerId,
-                configurationDigest: sha256(binding.configurationDigest),
-              },
-              consumedRun: {
-                ...authority.anchor.facts.consumedRun,
-                requestDigest: sha256(authority.anchor.facts.consumedRun.requestDigest),
-              },
-            });
-            authority.assertCurrent();
-            if (history.state !== 'settled') fail('consumed-check-not-settled');
-            return history;
-          });
-          this.validation.workers.track(acquisition);
-          const history = await acquisition;
-          authority.assertCurrent();
-          return { type: 'consumed-browser', history: structuredClone(history) };
-        } catch (error) {
-          return this.stopCheck(
-            id,
-            action,
-            error instanceof ControlError ? error.code : 'consumed-check-handoff-failed',
-          );
-        }
-      }
-      case 'completed':
-        return execution;
-      case 'infrastructure':
-      case 'unrelated-failure':
-      case 'cancelled':
-      case 'uncertain':
-      case 'cleanup-incomplete':
-        this.stopCheck(id, action, `check-${execution.type}`);
-        return execution;
-    }
-  }
   private finishAction(
     action: Action,
     uncertain: boolean,
@@ -1290,7 +753,7 @@ export class Controller {
       else if (failed && c.status === 'running' && c.epoch === action.epoch)
         this.attention(c, failed === 'sign-in-required' ? failed : `${action.kind}-action-failed`);
       if (current) this.save(c);
-      this.validation.records.finishSource(action, c, uncertain, failed);
+      this.validation.actionFinished(action, c, uncertain, failed);
       this.db.prepare('DELETE FROM actions WHERE id=?').run(action.id);
       return expired;
     });
@@ -1841,7 +1304,7 @@ export class Controller {
     if (this.closure) return this.closure;
     this.closing = true;
     this.pollAbort?.abort();
-    this.validation.workers.revokeAll();
+    this.validation.revokeWorkers();
     return (this.closure = this.drainClose());
   }
   private async drainClose() {
@@ -1851,8 +1314,7 @@ export class Controller {
     );
     await Promise.allSettled(this.runners.values());
     await Promise.allSettled([this.pollRun]);
-    await this.validation.drained();
-    const workersRejected = await this.validation.workers.drain();
+    const workersRejected = await this.validation.drain();
     const workspaceClosed = await Promise.allSettled([this.validation.close()]);
     this.watchers.clear();
     this.db.close();

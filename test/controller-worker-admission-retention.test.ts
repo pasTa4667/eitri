@@ -106,12 +106,13 @@ for (const timing of ['completed-drain', 'during-close', 'abandoned'] as const)
     db.exec(
       "CREATE TRIGGER fail_retention BEFORE UPDATE ON action_sources WHEN json_type(NEW.value,'$.workerExecutionFacts') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'sql-retention-failed'); END",
     );
-    const retain = Reflect.get(f.controller, 'retainWorkerExecutionFacts');
+    const workers = Reflect.get(f.controller, 'validation').workers;
+    const retain = workers.retainFacts;
     let retentions = 0;
-    Reflect.set(f.controller, 'retainWorkerExecutionFacts', (...args: unknown[]) => {
+    Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
       retentions++;
       try {
-        return Reflect.apply(retain, f.controller, args);
+        return Reflect.apply(retain, workers, args);
       } catch (error) {
         ready.resolve();
         if (timing === 'during-close')

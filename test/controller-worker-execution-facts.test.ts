@@ -309,10 +309,7 @@ test('transactional append validates live identity and timing, accepts exact rep
   const capture = { source, binding: { version: 1, ...f.options.offlineWorkerJournal } };
   const observation = liveObservation(accepted);
   const append = (value = observation) =>
-    Reflect.apply(Reflect.get(f.controller, 'retainWorkerExecutionFacts'), f.controller, [
-      capture,
-      value,
-    ]);
+    Reflect.get(f.controller, 'validation').workers.retainFacts(capture, value);
   const changes: Array<
     [string, (a: FrozenBrowserAcceptance, value: FrozenBrowserAdmissionObservation) => void]
   > = [
@@ -714,9 +711,10 @@ for (const transition of ['interrupted', 'settled', 'closing', 'expired'] as con
       db.close();
     } else if (transition === 'closing') closing = f.close();
     else {
-      const retain = Reflect.get(f.controller, 'retainWorkerExecutionFacts');
-      Reflect.set(f.controller, 'retainWorkerExecutionFacts', (...args: unknown[]) => {
-        Reflect.apply(retain, f.controller, args);
+      const workers = Reflect.get(f.controller, 'validation').workers;
+      const retain = workers.retainFacts;
+      Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
+        Reflect.apply(retain, workers, args);
         now = original.action.startedAt + original.action.limitMs;
       });
     }

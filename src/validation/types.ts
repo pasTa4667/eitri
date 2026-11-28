@@ -1,4 +1,4 @@
-import type { Action, Check } from '../domain.ts';
+import type { Action, Check, CheckExecution, RealCheckpointCheck } from '../domain.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserAdmission,
@@ -137,3 +137,12 @@ export type WorkerExecutionCapture = Readonly<{
     Readonly<{ workerIntent: WorkerIntent }>;
   binding: WorkerJournalBinding;
 }>;
+export type DispatchedCheckExecution =
+  | CheckExecution
+  | Readonly<
+      { type: 'workspace-checkpoint' } & Pick<
+        RealCheckpointCheck,
+        'candidate' | 'configuration' | 'provenance'
+      >
+    >
+  | Readonly<{ type: 'consumed-browser'; history: FrozenBrowserConsumedReport }>;

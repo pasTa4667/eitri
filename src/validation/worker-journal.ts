@@ -32,7 +32,7 @@ export type WorkerJournalPorts = Readonly<{
 // Worker journal access: the offline_worker_journal binding, live worker execution scopes,
 // their drains, and the read-only inspections. Never begins a transaction outside ports.
 export class WorkerJournal {
-  // Transitional during Phase A: dispatchCheck (moves in A5b) registers scopes here.
+  // Live scopes, registered by check dispatch.
   readonly scopes = new Map<Action, WorkerExecutionScope>();
   private drains = new Set<Promise<void>>();
   private drainFailed = false;

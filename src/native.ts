@@ -27,10 +27,8 @@ import type {
   Case,
   Check,
   CheckResult,
-  CheckExecution,
   ArtifactOutput,
   NativeRealCheckResult,
-  RealCheckpointCheck,
   Message,
 } from './domain.ts';
 import {
@@ -42,7 +40,6 @@ import {
 } from './artifacts.ts';
 
 import { admitFrozenBrowserConsumedReport } from './frozen-browser.ts';
-import type { FrozenBrowserConsumedReport } from './frozen-browser.ts';
 import {
   consumedExpectation,
   executionLimits,
@@ -54,20 +51,12 @@ import {
 } from './validation/index.ts';
 import type {
   ConsumedCheckAuthority,
+  DispatchedCheckExecution,
   NativeRealExecutionV1,
   StoredCheck,
   StoredRealCheck,
 } from './validation/index.ts';
-
-export type DispatchedCheckExecution =
-  | CheckExecution
-  | Readonly<
-      { type: 'workspace-checkpoint' } & Pick<
-        RealCheckpointCheck,
-        'candidate' | 'configuration' | 'provenance'
-      >
-    >
-  | Readonly<{ type: 'consumed-browser'; history: FrozenBrowserConsumedReport }>;
+export type { DispatchedCheckExecution } from './validation/index.ts';
 
 export type ModelRoute = {
   provider: Provider;

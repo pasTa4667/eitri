@@ -144,6 +144,7 @@ It is constructed with the `DatabaseSync` and a case lookup, and never begins it
 - ~~`Controller.save` calls the module's `caseChanged(c)` hook in place of its inline worker-scope revocation loop.~~ Done in A5a, because the worker-scope state moved there.
 - Carried over from A5a: Controller still has a private `retainWorkerExecutionFacts` delegate, because 4 test files patch it (`controller-consumed-report-handoff-failures` on `Controller.prototype`; `controller-worker-execution-facts`, `controller-worker-admission-retention` and `controller-worker-admission-crash-worker` on the instance). When `dispatchCheck` moves, retarget those patches to `validation.workers.retainFacts` (same assertions) and delete the delegate. The transitional public `Validation.workers` (`scopes`, `revoke`, `track`) becomes private.
 - `RuntimeHost` is still unchanged here: Controller wires `check`, `validateCheckAction` and `captureConsumedCheckAuthority` to the module.
+- Done: the `Controller.prototype.dispatchCheck` patch in `pi-native-repair-diagnostics` was retargeted to `Validation.prototype.dispatchCheck` to stay green; A7 still replaces it with a check-adapter fault.
 
 **Acceptance criteria:**
 - [ ] `controller.ts` imports nothing from `frozen-browser.ts`, `workspace.ts` or `src/validation/*` internals, only `src/validation/index.ts`.

@@ -5,7 +5,6 @@ import { randomUUID, createHash } from 'node:crypto';
 import { lstat, readdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import type {
   OfflineActionWorkspace,
@@ -782,20 +781,16 @@ test(
     const id = await f.add();
     const parked = await f.parked(id);
     const intent = sources(f.directory).at(-1).workerIntent;
-    const selector = Controller.prototype as unknown as {
-      selectActionSource(...args: unknown[]): Promise<OfflineActionWorkspace>;
+    const selector = Reflect.get(Reflect.get(f.controller, 'validation'), 'sources') as {
+      select(...args: unknown[]): Promise<OfflineActionWorkspace>;
     };
-    const originalSelection = selector.selectActionSource;
-    t.mock.method(
-      selector,
-      'selectActionSource',
-      async function (this: Controller, ...args: unknown[]) {
-        const source = await Reflect.apply(originalSelection, this, args);
-        selected.resolve();
-        await dispatch.promise;
-        return source;
-      },
-    );
+    const originalSelection = selector.select;
+    t.mock.method(selector, 'select', async function (this: unknown, ...args: unknown[]) {
+      const source = await Reflect.apply(originalSelection, this, args);
+      selected.resolve();
+      await dispatch.promise;
+      return source;
+    });
     const retrying = f.controller.command(
       command({ type: 'retry', caseId: id, note: 'Explicit retry' }, parked.version),
     );

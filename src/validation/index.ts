@@ -9,11 +9,7 @@ export {
   projectRealCheck,
   realCheckFields,
 } from './browser-check.ts';
-export { checkpointEvidence, validateCheckpointCheck } from './checkpoint.ts';
+export { validateCheckpointCheck } from './checkpoint.ts';
 export { protectedTestingSuite } from './testing-gate.ts';
-export { WorkerExecutionScope } from './worker-execution-scope.ts';
-export { captureWorkerExecutionAnchor, sourceAuthorityValue } from './worker-facts.ts';
-export { hasFields, sameAction, validateSourceAction } from './action-source.ts';
-export { parseCheckExecution } from './check-execution.ts';
 export { Validation, normalizeValidationOptions } from './validation.ts';
 export type { ValidationOptions, ValidationPorts } from './validation.ts';
