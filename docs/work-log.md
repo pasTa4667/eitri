@@ -1601,3 +1601,14 @@ Final **`npm run verify:all` exits 0: 2,625 Node / 36 Rust tests pass**, zero fa
 Five-axis author review (`/skill:review`) has no unresolved Critical/Important finding within this recovery increment. Correctness is guarded by negative/uncertain-effect regressions and actual resource checks; one fixed-purpose adapter reuses the ledger/filesystem boundary; labels plus immutable IDs protect deletion authority; command/journal bounds constrain work. No independent-agent/cross-model or container-escape audit is claimed. The adapter remains disconnected from controller/native/legacy dispatch and is not a validation verdict or whole-action lifecycle acceptance.
 
 Only three new implementation/test files, the contained-build contract and this appended entry are committed. All pre-existing planning/policy documentation edits remain outside the commit. No candidate execution, original-checkout access/write, credentials/profile operation, inference, hosted API, dependency installation/image refresh, publication, merge/deployment or production activation occurs. **Docker recovery/removal slice complete; full R4 and generated admission remain pending.** Next: fixed owned launch commands and revision-bound bounded handoff, followed by integrated lifecycle fault checks. Stop after this commit; do not advance to R5.
+
+## Architecture refactor — baseline (T0)
+
+- [x] T0: module test layout, architecture test, recorded baseline.
+- [ ] Phase A (Validation module), Phase B (active-work budget), Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
+
+A behaviour-preserving refactor of the TypeScript controller. Persisted formats, security boundaries and live gates stay unchanged; the evidence trail is light (one commit per task, one entry per checkpoint).
+
+Baseline on `main` @ `23f6c86`: `npm test` runs **2,550 tests, 2,549 pass, 1 cancelled** in 8m28s. The cancelled test is a load timeout at `test/pi-native-repair-diagnostics.test.mjs:65` (30 s limit under full-suite load); the file passes alone (9/9 in 50 s). Sizes: `src/controller.ts` 2,855 lines, `src/frozen-browser.ts` 3,660, `src/native.ts` 1,033 (`RuntimeHost`: 17 members).
+
+T0 makes `npm test` also collect `test/{validation,budget,containment}/**/*.test.ts` (Node's own glob, still excluding `test/integration/`) and adds `test/architecture.test.ts`: modules under `src/validation`, `src/budget` and `src/containment/browser` may only be imported through their `index.ts` (except by their own test folders), and the current `src/` references into `prototypes/` and `scripts/` are frozen as an allowlist. Both rules were checked to fail on a deliberate violation.

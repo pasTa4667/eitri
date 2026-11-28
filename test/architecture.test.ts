@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { posix } from 'node:path';
+
+// Seams that are enforced: code outside each module reaches it only through its index.ts.
+// Each module's own tests may also use internals (internal seams), nothing else may.
+const modules = [
+  { source: 'src/validation', tests: 'test/validation' },
+  { source: 'src/budget', tests: 'test/budget' },
+  { source: 'src/containment/browser', tests: 'test/containment' },
+];
+
+// Trusted policy that src/ still reads from prototypes/ and scripts/. Shrink it; never grow it.
+const outsideReferences = [
+  'src/fixture-profile-name.ts -> scripts/profile-reconciliation/installed-inputs.json',
+  'src/frozen-browser.ts -> prototypes/chromium/policy.mjs',
+  'src/frozen-browser.ts -> prototypes/chromium/sandbox-status.mjs',
+  'src/frozen-browser.ts -> prototypes/chromium/seccomp/docker-29.4.0.json',
+  'src/frozen-browser.ts -> scripts/profile-reconciliation/',
+  'src/frozen-browser.ts -> scripts/profile-reconciliation/application.mjs',
+  'src/frozen-browser.ts -> scripts/profile-reconciliation/seccomp/docker-29.8.2.json',
+  'src/generated-candidate-policy.ts -> scripts/profile-reconciliation/installed-inputs.json',
+];
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const specifier = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])(\.{1,2}\/[^'"]+)\1/g;
+const outside = /['"`]((?:\.\.\/)+(?:prototypes|scripts)\/[^'"`$]*)/g;
+
+async function sources(directory: string): Promise<string[]> {
+  const entries = await readdir(posix.join(root, directory), {
+    recursive: true,
+    withFileTypes: true,
+  });
+  return entries
+    .filter((entry) => entry.isFile() && /\.(ts|mjs|js)$/.test(entry.name))
+    .map((entry) => posix.relative(root, posix.join(entry.parentPath, entry.name)))
+    .filter((path) => !path.split('/').includes('node_modules'));
+}
+const within = (path: string, directory: string) => path.startsWith(`${directory}/`);
+
+test('modules are reached only through their index.ts', async () => {
+  const violations: string[] = [];
+  for (const directory of ['src', 'test', 'prototypes', 'scripts'])
+    for (const file of await sources(directory)) {
+      const text = await readFile(posix.join(root, file), 'utf8');
+      for (const [, , target] of text.matchAll(specifier)) {
+        const resolved = posix.normalize(posix.join(posix.dirname(file), target));
+        for (const module of modules)
+          if (
+            within(resolved, module.source) &&
+            !within(file, module.source) &&
+            !within(file, module.tests) &&
+            resolved !== `${module.source}/index.ts`
+          )
+            violations.push(`${file} -> ${resolved}`);
+      }
+    }
+  assert.deepEqual(violations, []);
+});
+
+test('src/ reads nothing new from prototypes/ or scripts/', async () => {
+  const references = new Set<string>();
+  for (const file of await sources('src')) {
+    const text = await readFile(posix.join(root, file), 'utf8');
+    for (const [, target] of text.matchAll(outside)) {
+      references.add(`${file} -> ${posix.normalize(posix.join(posix.dirname(file), target))}`);
+    }
+  }
+  assert.deepEqual([...references].sort(), outsideReferences);
+});

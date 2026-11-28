@@ -3,7 +3,7 @@
 ## What to run
 
 - `npm run verify:all`: offline Node regressions, lint/format/type/syntax checks and Rust operator tests. Default tests must not use real credentials, hosted APIs, genuine inference or Docker.
-- `npm test`: all maintained default Node tests (`test/*.test.ts` and `test/*.test.mjs`). Run a focused file with `node --test test/<name>.test.ts` (or `.mjs`).
+- `npm test`: all maintained default Node tests (`test/*.test.ts`, `test/*.test.mjs` and the module folders `test/{validation,budget,containment}/**/*.test.ts`). Run a focused file with `node --test test/<name>.test.ts` (or `.mjs`). `test/architecture.test.ts` enforces module entry points and freezes the `src/` → `prototypes/`/`scripts/` references; see the [refactor plan](../tasks/plan.md).
 - `npm run check:sdk`: offline SDK identity inventory only, not a compatibility verdict.
 - `test/integration/`: separately enabled actual-Docker/application checks. Each file declares its required environment flags; never run the whole directory indiscriminately. These tests fail without opt-in rather than silently skipping.
 - `npm run test:pi-login`: operator-present dedicated-profile login help. It is an operational command, not an automated test.
