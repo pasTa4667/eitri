@@ -31,7 +31,15 @@ export async function harness(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'eitri-budget-'));
   const db = new DatabaseSync(join(root, 'catalogue.sqlite'));
   db.exec(schema);
-  const state = { now: 1000, closing: false, starting: false, workflow: true, ready: true };
+  const state = {
+    now: 1000,
+    // Every clock sample advances the clock by 1 ms.
+    advancing: false,
+    closing: false,
+    starting: false,
+    workflow: true,
+    ready: true,
+  };
   const retired: { actionId: string; uncertain: boolean; failed: unknown }[] = [];
   const faults: string[] = [];
   // Scripted wakeups: nothing fires unless the test delivers it.
@@ -60,7 +68,7 @@ export async function harness(t: TestContext) {
   const budget: ActiveWorkBudget = new ActiveWorkBudget(
     db,
     {
-      clock: () => state.now,
+      clock: () => (state.advancing ? state.now++ : state.now),
       wakeup: (delay, callback) => {
         const wake = { delay, callback, cancelled: false };
         wakes.push(wake);
@@ -144,11 +152,11 @@ export async function harness(t: TestContext) {
       save(c);
       return c;
     },
-    actions(): Action[] {
-      return db
-        .prepare('SELECT value FROM actions')
-        .all()
-        .map((row) => JSON.parse(String(row.value)));
+    // Simulates tampering with (value), or restoring, the persisted row of an action.
+    write(action: Action, value: unknown = action) {
+      db.prepare(
+        'INSERT INTO actions VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
+      ).run(action.id, action.caseId, JSON.stringify(value));
     },
     // A crash left this action recorded.
     orphan(c: Case, action: Partial<Action> & Pick<Action, 'kind'>): Action {

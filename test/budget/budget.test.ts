@@ -25,7 +25,7 @@ test('admission is denied unless the case is running, ready and has allowance le
     assert.throws(() => h.budget.lease(c.id, 'tool', 60_000), { code: 'dispatch-disabled' });
     h.state[flag] = false;
   }
-  assert.deepEqual(h.actions(), []);
+  assert.equal(h.budget.busy(), false);
 });
 
 test('a case runs at most one action, and the action maximum is bounded by kind', async (t) => {
@@ -40,7 +40,7 @@ test('a case runs at most one action, and the action maximum is bounded by kind'
     assert.throws(() => h.budget.lease(c.id, kind, maxMs), { code: 'invalid-action-state' });
   h.budget.lease(c.id, 'model', 120_000);
   assert.throws(() => h.budget.lease(c.id, 'tool', 60_000), { code: 'action-already-running' });
-  assert.equal(h.actions().length, 1);
+  assert.equal(h.budget.busy(), true);
 });
 
 test('the action limit is the smaller of its maximum and the remaining allowance', async (t) => {
@@ -52,7 +52,7 @@ test('the action limit is the smaller of its maximum and the remaining allowance
     { startedAt: model.startedAt, limitMs: model.limitMs, usedAtStart: model.usedAtStart },
     { startedAt: 1250, limitMs: 120_000, usedAtStart: 250 },
   );
-  assert.deepEqual(h.actions(), [model]);
+  assert.equal(h.budget.record(roomy.id, model.id), JSON.stringify(model));
   // Admission charges the case at the same clock sample the action starts from.
   assert.equal(h.get(roomy.id).usedMs, 250);
   assert.equal(h.get(roomy.id).accountedAt, 1250);
@@ -80,7 +80,7 @@ test('finishing charges elapsed time, settles the source and deletes the action'
   assert.equal(after.usedMs, 4000);
   assert.equal(after.remainingMs, 596_000);
   assert.deepEqual(h.retired, [{ actionId: lease.action.id, uncertain: false, failed: false }]);
-  assert.deepEqual(h.actions(), []);
+  assert.equal(h.budget.record(c.id, lease.action.id), undefined);
   assert.equal(h.budget.busy(), false);
   const changes = h.changes;
   lease.release();
@@ -88,20 +88,22 @@ test('finishing charges elapsed time, settles the source and deletes the action'
   assert.equal(h.changes, changes + 1);
 });
 
-for (const delta of [-1, 0, 1])
-  test(`finishing at deadline D${delta < 0 ? delta : `+${delta}`} ${delta < 0 ? 'succeeds' : 'times out to attention'}`, async (t) => {
-    const h = await harness(t);
-    const c = h.running();
-    const lease = h.budget.lease(c.id, 'model', 120_000);
-    h.state.now = lease.action.startedAt + lease.action.limitMs + delta;
-    if (delta < 0) lease.finish(false);
-    else assert.throws(() => lease.finish(false), { code: 'action-timed-out' });
-    const after = h.get(c.id);
-    assert.equal(after.status, delta < 0 ? 'running' : 'needs-attention');
-    assert.equal(after.reason, delta < 0 ? '' : 'model-action-timed-out');
-    assert.equal(after.usedMs, 120_000 + delta);
-    assert.deepEqual(h.actions(), []);
-  });
+for (const kind of ['model', 'tool'] as const)
+  for (const delta of [-1, 0, 1])
+    test(`${kind} finishing at deadline D${delta < 0 ? delta : `+${delta}`} ${delta < 0 ? 'succeeds' : 'times out to attention'}`, async (t) => {
+      const h = await harness(t);
+      const c = h.running();
+      const limit = kind === 'model' ? 120_000 : 60_000;
+      const lease = h.budget.lease(c.id, kind, limit);
+      h.state.now = lease.action.startedAt + lease.action.limitMs + delta;
+      if (delta < 0) lease.finish(false);
+      else assert.throws(() => lease.finish(false), { code: 'action-timed-out' });
+      const after = h.get(c.id);
+      assert.equal(after.status, delta < 0 ? 'running' : 'needs-attention');
+      assert.equal(after.reason, delta < 0 ? '' : `${kind}-action-timed-out`);
+      assert.equal(after.usedMs, limit + delta);
+      assert.equal(h.budget.busy(), false);
+    });
 
 test('an uncertain or failed finish parks the running case without throwing', async (t) => {
   const h = await harness(t);
@@ -211,8 +213,28 @@ test('recovery charges an orphan model action its full limit', async (t) => {
   assert.equal(recovered.remainingMs, 479_800);
   assert.equal(recovered.accountedAt, null);
   assert.equal(recovered.status, 'pause-requested');
-  assert.deepEqual(h.actions(), []);
+  assert.equal(h.budget.busy(), false);
 });
+
+for (const kind of ['model', 'tool'] as const)
+  for (const reopenedAt of [500, 61_000, 999_999])
+    test(`a legacy ${kind} action recovered at ${reopenedAt} is charged from its tuple, not the clock`, async (t) => {
+      const h = await harness(t);
+      const c = h.running({
+        status: 'pause-requested',
+        epoch: 10,
+        usedMs: 250,
+        remainingMs: 599_750,
+        accountedAt: 1250,
+      });
+      const action = h.orphan(c, { kind, epoch: 10, startedAt: 1000, usedAtStart: 200 });
+      h.state.now = reopenedAt;
+      const recovered = h.recover(c.id);
+      assert.equal(recovered.usedMs, kind === 'model' ? 120_200 : 60_200);
+      assert.equal(recovered.remainingMs, kind === 'model' ? 479_800 : 539_800);
+      assert.equal(recovered.accountedAt, null);
+      assert.equal(h.budget.record(c.id, action.id), undefined);
+    });
 
 test('recovery of an orphan tool action parks a running case as effect-uncertain', async (t) => {
   const h = await harness(t);
@@ -233,7 +255,6 @@ test('recovery without an action charges open accounting; invalid actions fail c
   const bad = h.running();
   const row = h.orphan(bad, { kind: 'tool', startedAt: Number.MAX_SAFE_INTEGER });
   assert.throws(() => h.recover(bad.id), { code: 'invalid-action-state' });
-  assert.deepEqual(h.actions(), [row]);
   assert.equal(h.budget.record(bad.id, row.id), JSON.stringify(row));
   assert.equal(h.budget.busy(), true);
 });

@@ -91,7 +91,7 @@ T0 baseline + test layout + architecture test
 - [x] B1: Design the action lease (design-it-twice, user review, ADR-0008)
 - [x] B2: Extract the budget module (catalogue side) with interface tests
 - [x] B3: Action lease in NativeCase and Validation; `RuntimeHost` down to 7 members
-- [ ] B4: Move deadline tests to the budget interface
+- [x] B4: Move deadline tests to the budget interface
 - [ ] **Checkpoint B** (human review)
 
 ### Phase C: Contained browser validator

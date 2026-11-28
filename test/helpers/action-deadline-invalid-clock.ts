@@ -3,7 +3,6 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as turn } from 'node:timers/promises';
 import {
   fauxProvider,
@@ -12,6 +11,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import { openRunningController } from './running-controller.ts';
 import type { CheckRun, Validation } from '../../src/validation/index.ts';
+import type { ActiveWorkBudget } from '../../src/budget/index.ts';
 import type { AdmittedCheckRequest, CheckExecution } from '../../src/domain.ts';
 
 const mode = process.argv[2];
@@ -106,17 +106,12 @@ try {
     view.messages.filter((message) => message.kind === 'eitri.action-result'),
     [],
   );
-  const db = new DatabaseSync(join(directory, 'catalogue.sqlite'), { readOnly: true });
-  try {
-    const retained = JSON.parse(
-      String(db.prepare('SELECT value FROM actions WHERE id=?').get(request.actionId)!.value),
-    );
-    assert.equal(retained.caseId, request.caseId);
-    assert.equal(retained.epoch, request.epoch);
-    assert.equal(retained.kind, 'tool');
-  } finally {
-    db.close();
-  }
+  // The interrupted action is still held, not retired, while the clock stays invalid.
+  const budget: ActiveWorkBudget = Reflect.get(controller, 'budget');
+  const retained = JSON.parse(budget.record(request.caseId, request.actionId)!);
+  assert.equal(retained.caseId, request.caseId);
+  assert.equal(retained.epoch, request.epoch);
+  assert.equal(retained.kind, 'tool');
   console.log(
     'run-check interruption settled with persistently invalid clock after event-loop turns',
   );
