@@ -1663,7 +1663,7 @@ Logs and exit statuses are under `.audit/checkpoint-b/` (`verify-b2`, `verify-b3
 
 ### Five-axis author review (`/skill:review`)
 
-Scope: `6d94a9d..262d094`, plus this checkpoint's documentation. **No Critical finding.** Two Important findings are acceptance gaps for your decision, not defects.
+Scope: `6d94a9d..262d094`, plus this checkpoint's documentation. **No Critical finding.** Two Important findings were acceptance gaps, not defects; both are resolved by the operator decisions below.
 
 | Axis | Result |
 | --- | --- |
@@ -1675,7 +1675,7 @@ Scope: `6d94a9d..262d094`, plus this checkpoint's documentation. **No Critical f
 
 **Important I1 — controller size:** `src/controller.ts` is 1,136 lines against "≤ ~1,100". What remains is orchestration plus `assess` policy (kept out of Phase B by plan decision 4) and case transitions that belong to the catalogue refactor (D). Recommendation: accept as within "~", or record a follow-up under D; no further extraction was folded in.
 
-**Important I2 — `actions` reads outside the deadline tests:** B4's "no test reads the `actions` table directly" holds for `action-deadline*` and its helper (B4's file scope), but 13 other files still do (`check-dispatch`, `controller-workspace`, `controller-worker-*`, `controller-consumed-report-handoff`, `native-consumed-check-authority`, `pi-native-*`, `validation/support/harness`). Recommendation: either scope the criterion to the deadline tests or add a follow-up task to read through `budget.record`/`busy`.
+**Important I2 — `actions` reads outside the deadline tests:** B4's "no test reads the `actions` table directly" holds for `action-deadline*` and its helper (B4's file scope), but 13 other test files plus the shared Validation helper (14 files total) still do (`check-dispatch`, `controller-workspace`, `controller-worker-*`, `controller-consumed-report-handoff`, `native-consumed-check-authority`, `pi-native-*`, `validation/support/harness`). Recommendation: either scope the criterion to the deadline tests or add a follow-up task to read through `budget.record`/`busy`.
 
 **Suggestions (non-blocking):**
 - `src/native.ts:217` — the model guard now runs the lifetime dispose inside the swallowed `try` around `lease.release()` (previously only the receipt was). A throwing wakeup canceller would be swallowed rather than reject the model run; only trusted cancellers exist (clearTimeout, test fakes).
@@ -1683,4 +1683,13 @@ Scope: `6d94a9d..262d094`, plus this checkpoint's documentation. **No Critical f
 - `BudgetPorts` `closing`/`starting`/`admitWorkflow` could fold into one lifecycle port when D replaces the case-store port.
 - Still open from Checkpoint A: `Validation.serial` and `parkWorkspace` are public.
 
-**Checkpoint remains a human gate:** native operator click-through (Checkpoints A and B, including Pause/Continue across restart), your sign-off on I1/I2, and merging `refactor/validation-module` then `refactor/active-work-budget`. Stop here; do not start C1a.
+### Operator resolution of I1–I2
+
+The operator approved both recommendations after the follow-up `/skill:review`:
+
+- **I1 resolved:** accept Controller at 1,136 lines for Checkpoint B. Track extraction of the remaining assessment policy and case transitions under the catalogue (D) follow-up in `tasks/todo.md`; do not expand Phase B.
+- **I2 resolved:** scope B4's no-direct-`actions`-reads criterion to `action-deadline*` tests and their helper. Correct the remaining count to 13 other test files plus the shared Validation helper (14 total). This is not a repository-wide migration claim.
+
+`tasks/plan.md` and `tasks/todo.md` reflect these decisions. This is a documentation-only update; runtime tests are not rerun and earlier verification remains unchanged. Diff whitespace and decision/gate consistency are checked before commit. No code changes, native smoke, merges or Phase C work are included.
+
+**Checkpoint remains a human gate:** native operator click-through (Checkpoints A and B, including Pause/Continue across restart), checkpoint sign-off, and merging `refactor/validation-module` then `refactor/active-work-budget`. Approval of I1/I2 does not replace those gates. Stop here; do not start C1a.

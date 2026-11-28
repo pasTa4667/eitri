@@ -26,7 +26,7 @@ Every task moves code first and redesigns second. Each one leaves `npm run verif
 ## Goals / non-goals
 
 **Goals**
-- `controller.ts` ends up at ≤ ~1,100 lines and owns orchestration only: open, schedule/tick/execute, recover, poll, expire, snapshot/watch.
+- `controller.ts` ends up at ≤ ~1,100 lines and owns orchestration only: open, schedule/tick/execute, recover, poll, expire, snapshot/watch. At Checkpoint B, the operator accepts 1,136 lines; remaining assessment policy and case-transition extraction is tracked under the catalogue (D) follow-up in [todo.md](todo.md).
 - Each new module is reached through one entry file, and an architecture test enforces that.
 - Each new module gets tests at its own interface. Tests that reach past an interface (prototype patches, raw SQL reads) are replaced, never silently dropped.
 
@@ -92,7 +92,7 @@ T0 baseline + test layout + architecture test
 - [x] B2: Extract the budget module (catalogue side) with interface tests
 - [x] B3: Action lease in NativeCase and Validation; `RuntimeHost` down to 7 members
 - [x] B4: Move deadline tests to the budget interface
-- [ ] **Checkpoint B** (automated gates verified; native smoke, size/criterion decisions I1–I2 and human sign-off pending)
+- [ ] **Checkpoint B** (automated gates verified; size/criterion decisions I1–I2 approved; native smoke, checkpoint sign-off and merges pending)
 
 ### Phase C: Contained browser validator
 - [ ] C1a: Docker client seam and CLI adapter, with adapter tests
@@ -132,6 +132,7 @@ T0 baseline + test layout + architecture test
 4. **Assessment evidence sufficiency (`Controller.assess`) stays out of A.** It is phase policy and belongs with the catalogue (D).
 5. **Light evidence trail.** Each checkpoint gets a `docs/work-log.md` entry with test counts, and each task gets one commit. No per-task `docs/evidence/<slice>/` directories.
 6. **Folder names:** `src/validation/`, `src/budget/` and `src/containment/browser/`.
+7. **Checkpoint B review decisions (operator-approved).** Accept Controller's 1,136 lines for this checkpoint and track remaining assessment policy/case transitions under catalogue (D), without expanding Phase B. Scope B4's no-direct-`actions`-reads criterion to `action-deadline*` tests and their helper. The 13 other test files plus the shared Validation helper (14 files total) are outside B4; no repository-wide migration is claimed. Native smoke, checkpoint sign-off and merges remain separate gates.
 
 ## Open questions
 

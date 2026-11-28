@@ -300,7 +300,7 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - Scenarios that are genuinely NativeCase↔Controller races, such as expiry during `metadata`, stay as integration tests. They use the lease seam instead of `t.mock.method(NativeCase.prototype, 'metadata')` where possible.
 
 **Acceptance criteria:**
-- [ ] No test reads the `actions` table directly. `NativeCase.prototype` patches in `action-deadline*` drop from 10 to 0, or each remaining one is justified in a comment.
+- [x] No `action-deadline*` test or its helper reads the `actions` table directly (scope approved by the operator for I2). `NativeCase.prototype` patches in `action-deadline*` drop from 10 to 2, each justified in a comment. The 13 other test files plus the shared Validation helper (14 files total) remain outside B4; no repository-wide migration is claimed.
 - [ ] Removal-table rows exist for every moved or deleted assertion.
 
 **Verification:**
@@ -313,11 +313,12 @@ It uses the case-store port from B1. The Validation module's authority port is n
 
 ### ◆ Checkpoint B: Active-work budget complete
 - [x] `npm run verify:all` exits 0: 2,594 Node tests (Checkpoint A 2,559 + 14 in B2 − 12 moved + 33 in B4; every move has a `docs/testing.md` row) and 36 Rust tests.
-- [ ] `RuntimeHost` has 7 members (done), and `controller.ts` is ≤ ~1,100 lines (**1,136**; review finding I1).
+- [x] `RuntimeHost` has 7 members. The operator accepts `controller.ts` at **1,136** lines for this checkpoint against the ≤ ~1,100 target (I1); remaining assessment policy/case transitions are tracked under the catalogue (D) follow-up below.
 - [ ] Manual smoke as in Checkpoint A, plus Pause/Continue on a scripted session across a controller restart.
   - Automated HTTP smoke of `src/main.ts` passes: queued case paused, still paused with its allowance after a restart, Continue runs it to needs-attention; Check now settles both cases. Native click-through pending.
 - [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-b/`.
-- [ ] Human sign-off (including review findings I1–I2) and merge of `refactor/active-work-budget`; Phase C has not started.
+- [x] Operator approval of review decisions I1–I2: accept the controller size with a catalogue follow-up and scope the actions-read criterion to the deadline tests.
+- [ ] Human checkpoint sign-off after native smoke, then merge `refactor/validation-module` before `refactor/active-work-budget`; Phase C has not started.
 
 ---
 
@@ -474,3 +475,9 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - [ ] No `process.env.PATH =` outside CLI-adapter tests, and no unjustified `FrozenBrowserValidator` prototype patches.
 - [ ] `validator.ts` is ≤ ~1,200 lines.
 - [ ] `docs/work-log.md` entry. Merge after your review.
+
+---
+
+## Follow-up outside A–C: Catalogue (D)
+
+- [ ] Move the remaining assessment policy and case transitions out of Controller when designing the catalogue module, preserving behaviour and caller-owned transactions. Owner: the catalogue refactor (D). Recorded by operator approval of Checkpoint B review finding I1; not authorization to start D or expand Phase B.
