@@ -88,6 +88,20 @@ test('the CLI adapter turns its deadline into client-timeout', async (t) => {
   });
 });
 
+test('the CLI adapter stops at once when the deadline passes while it spawns', async (t) => {
+  const docker = dockerCli(await executable(t));
+  const deadline = Date.now() + 60_000;
+  let reads = 0;
+  // The pre-spawn check still sees time left; the first read after spawning is at the deadline.
+  t.mock.method(Date, 'now', () => (++reads === 1 ? deadline - 1 : deadline));
+  const started = performance.now();
+  assert.deepEqual(await docker(request(['x', 'hang'], { deadline })), {
+    kind: 'lost',
+    code: 'client-timeout',
+  });
+  assert.ok(performance.now() - started < 5_000);
+});
+
 test('the CLI adapter turns an abort into client-aborted', async (t) => {
   const docker = dockerCli(await executable(t));
   const controller = new AbortController();

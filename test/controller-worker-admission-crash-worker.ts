@@ -1,6 +1,8 @@
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
+import { join } from 'node:path';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
+import { dockerTranscript, injectDocker } from './containment/support/docker-transcript.ts';
 import {
   offline,
   policy,
@@ -9,6 +11,8 @@ import {
 } from './controller-worker-association-fixture.ts';
 
 const [directory, binding, point] = process.argv.slice(2);
+// The parent's engine, rebuilt from the state file it shares beside the controller directory.
+injectDocker(dockerTranscript(join(directory, '..', 'transcript.json')));
 let identity: { id: string; actionId: string };
 const stop = () => {
   process.send?.(identity);

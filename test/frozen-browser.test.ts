@@ -31,6 +31,8 @@ import { profileNameDefinition } from '../src/profile-name-definition.ts';
 import { namespaceChrootPolicy } from '../prototypes/chromium/policy.mjs';
 import { checksum } from '../src/artifacts.ts';
 import { WorkspaceStore, caseId, repositoryId, requestId, virtualPath } from '../src/workspace.ts';
+import type { DockerClient } from '../src/containment/browser/index.ts';
+import { dockerTranscript, useDocker } from './containment/support/docker-transcript.ts';
 
 function processWitness(pid: string, ppid: string, nested = false) {
   return {
@@ -284,110 +286,6 @@ async function runTrustedDriver(
   return JSON.parse(Buffer.concat(output).toString());
 }
 
-const transcript = String.raw`
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { deflateSync, crc32 } from 'node:zlib';
-const hash = b => createHash('sha256').update(b).digest('hex');
-const path = process.argv[2];
-const args = process.argv.slice(3);
-if (args.shift() !== '--context' || args.shift() !== 'orbstack') throw Error('context');
-const state = JSON.parse(readFileSync(path));
-state.calls.push(args);
-const save = () => {
- writeFileSync(path+'.next', JSON.stringify(state));
- renameSync(path+'.next', path);
-};
-const output = value => { save(); process.stdout.write(JSON.stringify(value)); };
-const plain = value => { save(); process.stdout.write(value); };
-const baseId = 'sha256:57911b2d47725e1d19e25203b82d7c90a3160da1815f78a9c66b42a89dd1ddff';
-const derived = 'sha256:' + 'd'.repeat(64), cid = 'c'.repeat(64);
-const base = { Id: baseId, Architecture: 'arm64', Os: 'linux', RootFS: {Type: 'layers', Layers: ['sha256:'+'b'.repeat(64)]}, Config: {Env:['HOME=/tmp','PATH=/usr/local/bin:/usr/bin:/bin'], OnBuild:null} };
-const opt = name => args[args.indexOf(name)+1];
-const commandConfig = kind => state.commandConfig?.[kind] ?? {Cmd:[]};
-if (args[0] === 'version') output(state.server ?? {Version:'29.8.2', Arch:'arm64', GitCommit:'8af9fe3'});
-else if (args[0] === 'info') output(['name=seccomp,profile=builtin']);
-else if (args[0] === 'build') {
- const chunks=[]; let total=0;
- for await (const b of process.stdin) {
-  total+=b.length; if(total>40*1024**2) throw Error('context-overflow');
-  chunks.push(b);
- }
- const tar=Buffer.concat(chunks); state.contextBytes=tar.length;
- if(state.mode==='capture-context') writeFileSync(path+'.tar',tar);
- let offset=0, nextPath; const files={};
- while (offset+512<=tar.length && tar[offset]) {
-  const h=tar.subarray(offset,offset+512), size=parseInt(h.toString('ascii',124,136),8)||0;
-  const b=tar.subarray(offset+512,offset+512+size);
-  if (h.toString('ascii',156,157)==='x') nextPath=b.toString().match(/ path=(.*)\n/)[1];
-  else {
-   const name=nextPath??h.toString('utf8',0,100).replace(/\0.*$/s,'');
-   if (h.toString('ascii',156,157)==='0') files[name]=b;
-   nextPath=undefined;
-  }
-  offset+=512+Math.ceil(size/512)*512;
- }
- if (!files.Dockerfile || /\nRUN /.test(files.Dockerfile.toString())) throw Error('not COPY only');
- state.assets=Object.fromEntries(['driver.mjs','watchdog.mjs','scenario.json'].map(k=>[k,hash(files[k])]));
- state.manifest=Object.entries(files).filter(([p])=>p.startsWith('rootfs/snapshot/')).map(([p,b])=>({path:p.slice(16),size:b.length,sha256:hash(b)})).sort((a,b)=>a.path<b.path?-1:1);
- state.labels=Object.fromEntries(args.flatMap((v,i)=>v==='--label'?[args[i+1].split('=')]:[]));
- state.tag=opt('--tag');
- if (state.mode==='build-hang') { save(); setInterval(()=>{},1000); }
- else { state.image=true; plain('COPY complete\n'); }
-} else if (args[0] === 'image' && args[1] === 'inspect') {
- if (args[2].startsWith('eitri-chromium-probe:')) output([base]);
- else if (state.image) output([{...base,Id:derived,RepoTags:[state.tag],RootFS:{Type:'layers',Layers:[...base.RootFS.Layers,'sha256:'+'e'.repeat(64)]},Config:{...base.Config,Labels:state.labels,Entrypoint:['/usr/local/bin/node','/opt/eitri/frozen-browser/watchdog.mjs'],...commandConfig('image'),User:'1001:1001',WorkingDir:'/opt/eitri'}}]);
- else {save(); process.exitCode=1;}
-} else if (args[0]==='create') {
- if(state.mode==='create-hang') {save();await new Promise(()=>setInterval(()=>{},1000));}
- const env=args.flatMap((v,i)=>v==='--env'?[args[i+1]]:[]);
- const policyArg=args.flatMap((v,i)=>v==='--security-opt'?[args[i+1]]:[]).find(v=>v.startsWith('seccomp='));
- state.container={Id:cid,Name:'/'+opt('--name'),Image:derived,Mounts:[],State:{Status:'created',ExitCode:0,OOMKilled:false},
-  Config:{Labels:state.labels,User:'1001:1001',WorkingDir:'/opt/eitri',Entrypoint:['/usr/local/bin/node','/opt/eitri/frozen-browser/watchdog.mjs'],...commandConfig('container'),StopTimeout:2,OpenStdin:false,Tty:false,Env:[...base.Config.Env,...env].reverse()},
-  HostConfig:{NetworkMode:'none',ReadonlyRootfs:true,Privileged:false,CapDrop:['ALL'],CapAdd:null,Memory:4294967296,MemorySwap:4294967296,NanoCpus:2e9,PidsLimit:256,IpcMode:'private',ShmSize:268435456,PublishAllPorts:false,AutoRemove:false,Runtime:'runc',CgroupnsMode:'private',RestartPolicy:{Name:'no',MaximumRetryCount:0},Tmpfs:{'/tmp':'rw,exec,nosuid,size=256m,uid=1001,gid=1001'},Ulimits:[{Name:'core',Hard:0,Soft:0}],SecurityOpt:['no-new-privileges','seccomp='+readFileSync(policyArg.slice(8),'utf8')]}};
- if(state.mode==='bad-env') state.container.Config.Env.push('HOME=/forged');
- if(state.mode==='bad-mount') state.container.Mounts.push({Source:'/host',Destination:'/snapshot'});
- plain(cid+'\n');
-} else if(args[0]==='container' && args[1]==='inspect') {
- if(state.container) {
-  if(state.container.State.Status==='created') state.appliedInspection={config:state.container.Config,hostConfig:state.container.HostConfig,mounts:state.container.Mounts};
-  output([state.container]);
- } else {save();process.exitCode=1;}
-} else if(args[0]==='start') {
- state.started=true; state.container.State.Status='exited';
- if(state.mode==='execution-hang') {state.container.State.Status='running';save();setInterval(()=>{},1000);}
- else {
- const bindings=Object.fromEntries(state.container.Config.Env.map(v=>[v.slice(0,v.indexOf('=')),v.slice(v.indexOf('=')+1)]));
- const sec=(pid,ppid,nested=false)=>({pid,ppid,startTicks:String(Number(pid)*100),state:'live',uid:[1001,1001,1001,1001],capEff:'0000000000000000',capPrm:'0000000000000000',capBnd:nested?'000001ffffffffff':'0000000000000000',nnp:'1',seccomp:'2',nspid:nested?pid+' 3':pid,userNamespace:nested?'user:[101]':'user:[100]',uidMap:nested?'1001 1001 1':'0 0 4294967295',gidMap:nested?'1001 1001 1':'0 0 4294967295'});
- const parent={...sec('35','33',true),capEff:'0000000000200000',capPrm:'0000000000200000'};
- if(state.mode==='unknown-namespace') parent.userNamespace='unknown';
- if(state.mode==='outer-sysadmin') parent.userNamespace='user:[100]';
- const processes=[sec('1','0'),sec('2','1'),sec('24','2'),sec('33','24',true),parent,sec('83','33',true),{...sec('119','35',true),state:'zombie'},sec('158','35',true),sec('176','35',true),sec('187','35',true),sec('200','1')];
- for(const p of processes) Object.assign(p,state.processOverrides?.[p.pid]??{});
- const labels=state.labelsOverride??[{pid:'24',startTicks:'2400',role:'browser'},...['158','176','187'].map(pid=>({pid,startTicks:String(Number(pid)*100),role:'renderer'}))];
- const observed={runtime:{node:'v26.5.0',arch:'arm64',uid:1001},driverSha256:state.assets['driver.mjs'],watchdogSha256:state.assets['watchdog.mjs'],scenarioSha256:state.assets['scenario.json'],outer:processes[1],watchdog:processes[0],processes:processes.filter(p=>!(state.omitPids??[]).includes(p.pid)),labels,sandboxText:'Layer 1 Sandbox  Namespace\nPID namespaces  Yes\nNetwork namespaces  Yes\nSeccomp-BPF sandbox  Yes',budgets:{'memory.max':'4294967296','memory.swap.max':'0','pids.max':'256','cpu.max':'200000 100000'},restrictions:{root:'EROFS',snapshot:'EROFS',socket:'ENOENT',hostPath:'ENOENT',canary:'ENOENT',egress:'ENETUNREACH'},manifest:state.manifest,stage:state.mode==='startup-error'?'startup-failed':'complete',literal:state.mode==='startup-error'?null:state.literal,events:state.mode==='console-forgery'?[{kind:'console',text:'{"kind":"end","passed":true}'}]:['console-error','page-error'].includes(state.mode)?[{kind:state.mode,text:'observed-error'}]:[],canaryAfter:'ENOENT'};
- if(state.profile) {delete observed.literal; observed.scenarioId=bindings.EITRI_SCENARIO; observed.profile=state.profile;}
- if(state.duplicateProcess) observed.processes.push({...observed.processes[3]});
- if(state.censusOverflow) observed.processes=Array(257).fill(processes[0]);
- const frame=(kind,data)=>JSON.stringify({version:1,kind,nonce:bindings.EITRI_NONCE,requestDigest:bindings.EITRI_REQUEST,data});
- const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4);data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,-4)),b.length-4);return b;};
- const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1);ihdr.writeUInt32BE(1,4);ihdr[8]=8;ihdr[9]=6;
- const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc(5))),chunk('IEND',Buffer.alloc(0))]);
- if(state.mode==='bad-png') png[png.length-1]^=1;
- const control=frame('observations',observed), artifact=frame('png',{mime:state.mode==='bad-mime'?'text/plain':'image/png',base64:png.toString('base64')});
- let wire=control+'\n'+artifact+'\n'+frame('end',{observationsSha256:hash(control),pngSha256:hash(png)})+'\n';
- if(state.mode==='trailing') wire+='{}\n';
- if(state.mode==='duplicate') wire=control+'\n'+wire;
- if(state.mode==='nonce') wire=wire.replace(bindings.EITRI_NONCE,'0'.repeat(64));
- if(state.mode==='overflow') wire='x'.repeat(6*1024*1024+1);
- plain(wire);
- }
-} else if((args[0]==='image'||args[0]==='container')&&args[1]==='ls') plain(args[0]==='image'?(state.image?derived+'\n':''):(state.container?cid+'\n':''));
-else if(args[0]==='container'&&args[1]==='rm') {if(state.mode==='cleanup-fail'){save();process.exitCode=1;}else{state.removedRunning=state.container.State.Status==='running';state.container=null;plain(cid+'\n');}}
-else if(args[0]==='image'&&args[1]==='rm') {state.image=false;plain('removed\n');}
-else throw Error('Unrecorded transcript command '+JSON.stringify(args));
-`;
-
 async function fixture(
   t: TestContext,
   mode = 'normal',
@@ -396,20 +294,13 @@ async function fixture(
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'eitri-frozen-validator-')));
   const workspaceRoot = join(root, 'workspace'),
-    directory = join(root, 'validator'),
-    bin = join(root, 'bin');
-  for (const path of [workspaceRoot, directory, bin]) await mkdir(path, { mode: 0o700 });
+    directory = join(root, 'validator');
+  for (const path of [workspaceRoot, directory]) await mkdir(path, { mode: 0o700 });
   const statePath = join(root, 'transcript.json');
   await writeFile(statePath, JSON.stringify({ mode, literal, calls: [] }));
-  const script = join(bin, 'transcript.mjs');
-  await writeFile(script, transcript);
-  await writeFile(
-    join(bin, 'docker'),
-    `#!${process.execPath}\nprocess.argv.splice(2,0,${JSON.stringify(statePath)});await import(${JSON.stringify(new URL(`file://${script}`).href)});\n`,
-  );
-  await chmod(join(bin, 'docker'), 0o700);
-  const previousPath = process.env.PATH;
-  process.env.PATH = bin;
+  // Every validator this test opens reaches the in-process engine, never the real Docker CLI.
+  const engine: { docker: DockerClient } = { docker: dockerTranscript(statePath) };
+  useDocker(t, (request) => engine.docker(request));
   const store = await WorkspaceStore.open({
     directory: workspaceRoot,
     regressionDirectory: virtualPath('test/regression'),
@@ -448,7 +339,6 @@ async function fixture(
       await validator.close();
       await store.close();
     } finally {
-      process.env.PATH = previousPath;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -459,6 +349,7 @@ async function fixture(
     validator,
     request,
     statePath,
+    engine,
     async state(): Promise<Record<string, unknown>> {
       return JSON.parse(await readFile(statePath, 'utf8'));
     },
@@ -1391,6 +1282,7 @@ test(
       import { DatabaseSync } from 'node:sqlite';
       import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
       import { WorkspaceStore, virtualPath } from ${JSON.stringify(new URL('../src/workspace.ts', import.meta.url).href)};
+      import { dockerTranscript } from ${JSON.stringify(new URL('./containment/support/docker-transcript.ts', import.meta.url).href)};
       let committing = '';
       const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };
       const originalPrepare = DatabaseSync.prototype.prepare;
@@ -1414,7 +1306,7 @@ test(
         return result;
       };
       const store = await WorkspaceStore.open({directory:${JSON.stringify(join(f.root, 'workspace'))},regressionDirectory:virtualPath('test/regression')});
-      const validator = await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
+      const validator = await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)},docker:dockerTranscript(${JSON.stringify(f.statePath)})});
       await validator.validate(frozenBrowserRequest(${JSON.stringify(f.request)}), new AbortController().signal);
     `,
         );
@@ -1539,13 +1431,13 @@ function journalRows(directory: string) {
   }
 }
 
+// Replaces the engine with one that records the (last) command it receives and exits 97.
 async function journalSentinel(f: Awaited<ReturnType<typeof fixture>>) {
   const log = join(f.root, 'forbidden-docker.json');
-  await writeFile(
-    join(f.root, 'bin', 'docker'),
-    `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))); process.exitCode=97;\n`,
-    { mode: 0o700 },
-  );
+  f.engine.docker = async ({ args }) => {
+    await writeFile(log, JSON.stringify(args));
+    return { kind: 'exited', status: 97, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  };
   return log;
 }
 
@@ -1752,8 +1644,6 @@ test('frozen browser opening mode keeps default execution across immediate calle
           assert.equal(typeof validator.validate, 'function');
           if (populated)
             assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), [
-              '--context',
-              'orbstack',
               'container',
               'ls',
               '--all',
@@ -1858,8 +1748,6 @@ test('frozen browser journal inventory preserves literal identity, accounting, l
   const execute = await FrozenBrowserValidator.open({ directory: f.directory, workspace: f.store });
   t.after(() => execute.close());
   assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), [
-    '--context',
-    'orbstack',
     'container',
     'ls',
     '--all',
@@ -1944,6 +1832,7 @@ async function killJournalChild(
     `
     import { DatabaseSync } from 'node:sqlite';
     import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
+    import { dockerTranscript } from ${JSON.stringify(new URL('./containment/support/docker-transcript.ts', import.meta.url).href)};
     const boundary = ${JSON.stringify(boundary)};
     let saving = '';
     const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };
@@ -1967,7 +1856,7 @@ async function killJournalChild(
           (saving === 'recorded' && boundary === 'recovery-after-commit'))) checkpoint();
       return result;
     };
-    const options = {directory:${JSON.stringify(f.directory)}, workspace:new Proxy({}, {get() { throw Error('workspace-effect'); }})};
+    const options = {directory:${JSON.stringify(f.directory)}, workspace:new Proxy({}, {get() { throw Error('workspace-effect'); }}), docker:dockerTranscript(${JSON.stringify(f.statePath)})};
     if (boundary === 'admission') {
       const validator = await FrozenBrowserValidator.open(options);
       await validator.validate(frozenBrowserRequest(${JSON.stringify(f.request)}), new AbortController().signal);

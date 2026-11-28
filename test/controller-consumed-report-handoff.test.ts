@@ -36,10 +36,10 @@ const consume = async (
   return { type: 'consumed-browser' };
 };
 
+// The engine's container observes this literal.
 async function scriptLiteral(root: string, literal: 'A' | 'B') {
-  const path = join(root, 'transcript.mjs');
-  const script = await readFile(path, 'utf8');
-  await writeFile(path, script.replace("literal:'A'", `literal:'${literal}'`));
+  const path = join(root, 'transcript.json');
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), literal }));
 }
 
 function holdRead(t: TestContext) {
@@ -233,16 +233,12 @@ for (const mode of ['infrastructure', 'cleanup-incomplete'] as const)
           join(f.root, 'transcript.json'),
           JSON.stringify({ mode: 'cleanup-fail', calls: [] }),
         );
-      else {
-        const path = join(f.root, 'transcript.mjs');
-        await writeFile(
-          path,
-          (await readFile(path, 'utf8')).replace(
-            "if (args[0] === 'version') output",
-            "if (args[0] === 'version') process.exitCode=97; else if (false) output",
-          ),
+      else
+        f.docker.intercept(async (request, next) =>
+          request.args[0] === 'version'
+            ? { kind: 'exited', status: 97, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+            : next(request),
         );
-      }
       const id = await f.add();
       const parked = await f.parked(id);
       assert.equal(parked.reason, 'tool-action-failed');

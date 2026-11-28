@@ -16,32 +16,11 @@ import type { FrozenBrowserAcceptance } from '../src/frozen-browser.ts';
 import { digest } from '../src/domain.ts';
 import { journalRows } from './controller-worker-association-fixture.ts';
 import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
+import { gateCommand } from './containment/support/docker-transcript.ts';
 
 const signal = () => new AbortController().signal;
 const allowance = () => 60000;
 const prototype = FrozenBrowserValidator.prototype;
-
-function gateClient(t: test.TestContext, command = 'version') {
-  const entered = deferred(),
-    release = deferred();
-  const original = Reflect.get(prototype, 'client');
-  Reflect.set(
-    prototype,
-    'client',
-    async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const words = args[0] as string[];
-      if (
-        command === 'cleanup' ? words[0] === 'container' && words[1] === 'rm' : words[0] === command
-      ) {
-        entered.resolve();
-        await release.promise;
-      }
-      return Reflect.apply(original, this, args);
-    },
-  );
-  t.after(() => Reflect.set(prototype, 'client', original));
-  return { entered: entered.promise, release: () => release.resolve() };
-}
 
 function writeRows(directory: string, rows: ReturnType<typeof journalRows>) {
   const db = new DatabaseSync(join(directory, 'journal.sqlite'));
@@ -59,7 +38,7 @@ function writeRows(directory: string, rows: ReturnType<typeof journalRows>) {
 test('consumption runs the existing pipeline once with detached pending inventory and shortened timing', async (t) => {
   const f = await consumptionFixture(t);
   assert.deepEqual(Object.keys(f.journal).sort(), ['accept', 'close', 'consume', 'inventory']);
-  const gate = gateClient(t);
+  const gate = gateCommand(t);
   const originalNow = Date.now;
   const now = originalNow() + 900000;
   Date.now = () => now;
@@ -253,7 +232,7 @@ for (const delta of [-1, 0, 1])
     try {
       if (delta < 0) {
         const pending = f.journal.consume(f.accepted, () => endpoint - controller, signal());
-        const gate = gateClient(t);
+        const gate = gateCommand(t);
         await gate.entered;
         assert.equal(journalRows(f.directory).runs[0].execution.run.intent.deadline, 8000010);
         assert.equal((await f.journal.inventory()).attempts, 1);
@@ -328,22 +307,28 @@ for (const point of ['preparation', 'execution'] as const)
     const f = await consumptionFixture(t);
     const entered = deferred(),
       release = deferred();
-    const method = point === 'preparation' ? 'guard' : 'client';
-    const original = Reflect.get(prototype, method);
     let gated = false;
-    Reflect.set(
-      prototype,
-      method,
-      async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-        if (!gated) {
-          gated = true;
-          entered.resolve();
-          await release.promise;
-        }
-        return Reflect.apply(original, this, args);
-      },
-    );
-    t.after(() => Reflect.set(prototype, method, original));
+    const hold = async () => {
+      if (!gated) {
+        gated = true;
+        entered.resolve();
+        await release.promise;
+      }
+    };
+    // Preparation holds the private journal guard (no public seam reaches it before the first
+    // await); execution holds the first Docker command at the engine.
+    const original = Reflect.get(prototype, 'guard');
+    if (point === 'preparation')
+      Reflect.set(prototype, 'guard', async function (this: FrozenBrowserValidator) {
+        await hold();
+        return Reflect.apply(original, this, []);
+      });
+    else
+      f.docker.intercept(async (request, next) => {
+        await hold();
+        return next(request);
+      }, t);
+    t.after(() => Reflect.set(prototype, 'guard', original));
     const running = f.journal.consume(f.accepted, allowance, signal());
     const rejected = assert.rejects(running);
     await entered.promise;
@@ -360,7 +345,7 @@ for (const point of ['preparation', 'execution'] as const)
     release.resolve();
     await rejected;
     await closing;
-    Reflect.set(prototype, method, original);
+    Reflect.set(prototype, 'guard', original);
     const reopened = await f.open();
     assert.equal((await reopened.inventory()).attempts, point === 'execution' ? 1 : 0);
     if (point === 'execution') {
@@ -634,20 +619,12 @@ test('nested format rejects malformed bindings, timing, evidence, UUIDs and acco
 
 test('unknown build and unresolved cleanup remain durable and block a different acceptance', async (t) => {
   const f = await consumptionFixture(t);
-  const original = Reflect.get(prototype, 'client');
-  Reflect.set(prototype, 'client', function (this: FrozenBrowserValidator, ...args: unknown[]) {
-    if ((args[0] as string[])[0] === 'build')
-      return Promise.resolve({ kind: 'lost', code: 'client-error' });
-    if ((args[0] as string[])[0] === 'image' && (args[0] as string[])[1] === 'ls')
-      return Promise.resolve({
-        kind: 'exited',
-        status: 0,
-        stdout: Buffer.alloc(0),
-        stderr: Buffer.alloc(0),
-      });
-    return Reflect.apply(original, this, args);
-  });
-  t.after(() => Reflect.set(prototype, 'client', original));
+  f.docker.intercept(async (request, next) => {
+    if (request.args[0] === 'build') return { kind: 'lost', code: 'client-error' };
+    if (request.args[0] === 'image' && request.args[1] === 'ls')
+      return { kind: 'exited', status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    return next(request);
+  }, t);
   const consumed = await f.journal.consume(f.accepted, allowance, signal());
   assert.equal(consumed.run.build, 'unknown');
   assert.deepEqual(consumed.run.outcome, { kind: 'uncertain', code: 'daemon-build-unresolved' });
@@ -678,7 +655,7 @@ test('unknown build and unresolved cleanup remain durable and block a different 
 for (const revocation of ['signal', 'sampler'] as const)
   test(`${revocation} revocation after awaited preparation suppresses forward work but drains owned settlement`, async (t) => {
     const f = await consumptionFixture(t);
-    const gate = gateClient(t);
+    const gate = gateCommand(t);
     const controller = new AbortController();
     let remaining = 60000;
     const running = f.journal.consume(f.accepted, () => remaining, controller.signal);
@@ -808,7 +785,7 @@ test('preparation delays shorten admission and request allowance remains an uppe
 
 test('close drains cleanup without requiring forward authority or arbitrary caller completion', async (t) => {
   const f = await consumptionFixture(t);
-  const gate = gateClient(t, 'cleanup');
+  const gate = gateCommand(t, 'cleanup');
   const controller = new AbortController();
   const running = f.journal.consume(f.accepted, allowance, controller.signal);
   const rejected = assert.rejects(running);

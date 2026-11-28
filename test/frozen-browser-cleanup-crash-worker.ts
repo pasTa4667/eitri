@@ -1,9 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import { forbiddenWorkspace } from './controller-worker-association-fixture.ts';
+import { dockerTranscript } from './containment/support/docker-transcript.ts';
 
 const [encoded, point] = process.argv.slice(2);
-const options = { ...JSON.parse(encoded), workspace: forbiddenWorkspace };
+// The parent's engine, rebuilt from the state file it shares beside the journal.
+const parsed = JSON.parse(encoded);
+const docker = dockerTranscript(join(parsed.directory, '..', 'transcript.json'));
+const options = { ...parsed, workspace: forbiddenWorkspace, docker };
 const checkpoint = () => {
   process.send?.('cleanup-checkpoint');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
@@ -28,18 +33,11 @@ DatabaseSync.prototype.exec = function (sql) {
   }
   return Reflect.apply(originalExec, this, [sql]);
 };
-if (point === 'removed') {
-  const originalClient = Reflect.get(FrozenBrowserValidator.prototype, 'client');
-  Reflect.set(
-    FrozenBrowserValidator.prototype,
-    'client',
-    async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const result = await Reflect.apply(originalClient, this, args);
-      const words = args[0] as string[];
-      if (words[0] === 'container' && words[1] === 'rm') checkpoint();
-      return result;
-    },
-  );
-}
+if (point === 'removed')
+  docker.intercept(async (request, next) => {
+    const result = await next(request);
+    if (request.args[0] === 'container' && request.args[1] === 'rm') checkpoint();
+    return result;
+  });
 await FrozenBrowserValidator.reconcileConsumed(options);
 throw Error('missed-cleanup-checkpoint');

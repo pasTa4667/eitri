@@ -6,6 +6,7 @@ import { mkdir, readdir, readFile, rename, chmod, writeFile } from 'node:fs/prom
 import { join } from 'node:path';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import type { FrozenBrowserConsumedRunKey } from '../src/frozen-browser.ts';
+import type { DockerResult } from '../src/containment/browser/index.ts';
 import { sha256 } from '../src/workspace.ts';
 import { forbiddenWorkspace, journalRows } from './controller-worker-association-fixture.ts';
 import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
@@ -301,22 +302,31 @@ for (const point of ['guard', 'removal', 'settlement', 'close'] as const)
     const entered = deferred(),
       release = deferred();
     let gated = false;
-    const method = point === 'removal' ? 'client' : point === 'settlement' ? 'saveNow' : point;
-    const original = Reflect.get(prototype, method);
-    replace(t, method, async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const match =
-        point === 'removal'
-          ? (args[0] as string[])[0] === 'container' && (args[0] as string[])[1] === 'rm'
-          : point === 'settlement'
-            ? Reflect.get(args[0] as object, 'result').kind === 'settled'
-            : true;
+    const hold = async (match: boolean) => {
       if (!gated && match) {
         gated = true;
         entered.resolve();
         await release.promise;
       }
-      return Reflect.apply(original, this, args);
-    });
+    };
+    // Removal holds the engine's `container rm`; the other points hold private journal steps.
+    if (point === 'removal')
+      f.docker.intercept(async (request, next) => {
+        await hold(request.args[0] === 'container' && request.args[1] === 'rm');
+        return next(request);
+      }, t);
+    else {
+      const method = point === 'settlement' ? 'saveNow' : point;
+      const original = Reflect.get(prototype, method);
+      replace(t, method, async function (this: FrozenBrowserValidator, ...args: unknown[]) {
+        await hold(
+          point === 'settlement'
+            ? Reflect.get(args[0] as object, 'result').kind === 'settled'
+            : true,
+        );
+        return Reflect.apply(original, this, args);
+      });
+    }
     t.after(() => release.resolve());
     let finished = false;
     const running = f.reconcile().finally(() => {
@@ -448,12 +458,11 @@ for (const problem of [
     const calls: string[][] = [];
     const deadlines: number[] = [];
     let bad = true;
-    const original = Reflect.get(prototype, 'client');
-    replace(t, 'client', async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const words = args[0] as string[];
+    f.docker.intercept(async (request, next) => {
+      const words = [...request.args];
       calls.push(words);
-      deadlines.push(args[1] as number);
-      const reply = (value: string) => ({
+      deadlines.push(request.deadline);
+      const reply = (value: string): DockerResult => ({
         kind: 'exited',
         status: 0,
         stdout: Buffer.from(value),
@@ -465,8 +474,8 @@ for (const problem of [
         if (problem === 'timeout') return { kind: 'lost', code: 'client-timeout' };
         if (problem === 'client-failure') return { kind: 'lost', code: 'client-error' };
       }
-      const result = (await Reflect.apply(original, this, args)) as { stdout: Buffer };
-      if (bad && words[1] === 'inspect') {
+      const result = await next(request);
+      if (bad && words[1] === 'inspect' && result.kind === 'exited') {
         const parsed = JSON.parse(result.stdout.toString());
         if (words[0] === 'container') {
           if (problem === 'owner-label')

@@ -8,6 +8,7 @@ import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-brow
 import { sha256 } from '../src/workspace.ts';
 import type { WorkspaceStore } from '../src/workspace.ts';
 import { journalRows } from './controller-worker-association-fixture.ts';
+import { useDocker } from './containment/support/docker-transcript.ts';
 
 export async function acceptanceFixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'eitri-worker-acceptance-')));
@@ -21,15 +22,15 @@ export async function acceptanceFixture(t: TestContext) {
       throw Error('forbidden-frozen-read');
     },
   });
-  const prototype = FrozenBrowserValidator.prototype;
-  const client = Reflect.get(prototype, 'client');
-  Reflect.set(prototype, 'client', () => {
+  // Every validator this fixture opens gets an engine that counts and refuses commands.
+  const docker = () => {
     clients++;
     throw Error('forbidden-client');
-  });
+  };
+  useDocker(t, docker);
   const raw = await FrozenBrowserValidator.open({ directory, workspace });
   assert.throws(() => Reflect.get(workspace, 'readFrozen'), /forbidden-frozen-read/);
-  assert.throws(() => Reflect.get(raw, 'client')(), /forbidden-client/);
+  assert.throws(() => docker(), /forbidden-client/);
   assert.deepEqual({ reads, clients }, { reads: 1, clients: 1 });
   reads = clients = 0;
   await raw.close();
@@ -53,7 +54,6 @@ export async function acceptanceFixture(t: TestContext) {
       await Promise.all(handles.map((h) => h.close()));
       assert.deepEqual({ reads, clients }, { reads: 0, clients: 0 });
     } finally {
-      Reflect.set(prototype, 'client', client);
       await rm(root, { recursive: true, force: true });
     }
   });

@@ -359,12 +359,13 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - Crash-worker children build the adapter themselves.
 
 **Acceptance criteria:**
-- [ ] `grep -rn "process.env.PATH =" test` matches only CLI-adapter tests, and no test Reflect-patches `client`.
-- [ ] Transcript modes (`build-hang`, `bad-env`, `cleanup-fail`, …) behave identically, so the same tests pass with the same assertions.
+- [x] `grep -rn "process.env.PATH =" test` matches only CLI-adapter tests, and no test Reflect-patches `client`. (In fact no default test assigns `PATH`: the CLI adapter tests pass their fake executable explicitly.)
+- [x] Transcript modes (`build-hang`, `bad-env`, `cleanup-fail`, …) behave identically, so the same tests pass with the same assertions. Exceptions, each with a `docs/testing.md` row: two sentinel-argv assertions lose the `--context orbstack` prefix (now asserted by the CLI adapter test), and the clock tests observe command deadlines instead of the CLI's own timers.
 
 **Verification:**
-- [ ] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
-- [ ] `npm run verify` is green, and `npm test` wall time is recorded (expected to drop).
+- [x] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
+- [x] `npm run verify` is green, and `npm test` wall time is recorded (expected to drop): 297 s against 495 s at the Checkpoint B baseline run, under the known-flake exception (`pi-native-repair-diagnostics` cancelled once under load; 9/9 alone).
+- Done: `useDocker`/`injectDocker` give validators opened without a client (Controller's Validation module) the in-process engine by default. Crash-worker children rebuild the engine from the shared state file. Runs were made with a sentinel `docker` first on `PATH` that logs any real CLI call; it logged none.
 
 **Dependencies:** C1a
 **Files:** `test/containment/support/docker-transcript.ts` (new), `test/frozen-browser.test.ts`, `test/frozen-browser-consumption-fixture.ts`, `test/controller-worker-association-fixture.ts`, `test/worker-admission-fixture.ts`, `test/controller-worker-consumption-fixture.ts`, `test/frozen-browser-acceptance-fixture.ts`

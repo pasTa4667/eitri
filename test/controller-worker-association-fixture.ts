@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtemp, mkdir, realpath, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +15,8 @@ import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
 import type { FrozenBrowserRequest } from '../src/frozen-browser.ts';
+import type { DockerClient } from '../src/containment/browser/index.ts';
+import { forbiddenDocker, useDocker } from './containment/support/docker-transcript.ts';
 import { digest } from '../src/domain.ts';
 import type { Check, CheckExecution, Intent } from '../src/domain.ts';
 import { repositoryId, virtualPath, WorkspaceStore } from '../src/workspace.ts';
@@ -194,16 +196,10 @@ export async function fixture(
   });
   await validator.close();
   const { meta } = journalRows(journalDirectory);
-  const bin = join(root, 'bin');
-  await mkdir(bin);
-  const log = join(root, 'worker-called');
-  await writeFile(
-    join(bin, 'docker'),
-    `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(log)},'worker-called'); process.exitCode=97;\n`,
-    { mode: 0o700 },
-  );
-  const oldPath = process.env.PATH;
-  process.env.PATH = `${bin}:${oldPath}`;
+  // Validators the controller opens reach this engine; it forbids Docker until a test installs one.
+  const forbidden = forbiddenDocker();
+  const engine: { docker: DockerClient } = { docker: forbidden };
+  useDocker(t, (request) => engine.docker(request));
   const validate = FrozenBrowserValidator.prototype.validate;
   let workerCalls = 0;
   FrozenBrowserValidator.prototype.validate = async function () {
@@ -228,10 +224,9 @@ export async function fixture(
     try {
       if (!closed) await controller?.close();
       assert.equal(workerCalls, 0);
-      await assert.rejects(readFile(log), { code: 'ENOENT' });
+      assert.deepEqual(forbidden.calls, []);
     } finally {
       FrozenBrowserValidator.prototype.validate = validate;
-      process.env.PATH = oldPath;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -241,6 +236,7 @@ export async function fixture(
     directory,
     journalDirectory,
     options,
+    engine,
     get controller() {
       return controller;
     },

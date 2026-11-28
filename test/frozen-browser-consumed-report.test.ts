@@ -29,6 +29,7 @@ import {
   selector,
   writeRows,
 } from './frozen-browser-cleanup-fixture.ts';
+import { interceptEvery } from './containment/support/docker-transcript.ts';
 
 const read = FrozenBrowserValidator.readConsumedReport;
 const png = {
@@ -56,7 +57,10 @@ async function files(directory: string) {
 }
 
 function forbidEffects(t: test.TestContext) {
-  for (const method of ['client', 'save', 'saveNow', 'finalize']) {
+  interceptEvery(() => {
+    throw Error('historical-read-called-client');
+  }, t);
+  for (const method of ['save', 'saveNow', 'finalize']) {
     t.mock.method(FrozenBrowserValidator.prototype, method as never, () => {
       throw Error(`historical-read-called-${method}`);
     });

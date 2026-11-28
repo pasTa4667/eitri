@@ -31,6 +31,7 @@ import {
   selector,
   writeRows,
 } from './frozen-browser-cleanup-fixture.ts';
+import { interceptEvery } from './containment/support/docker-transcript.ts';
 
 const pins = { state: 'unavailable', reason: 'not-retained-by-controller' };
 const historical = <T>(value: T) => ({ provenance: 'worker-journal', value });
@@ -83,7 +84,10 @@ function seed(directory: string, runs: ReturnType<typeof journalRows>['runs']) {
   writeRows(directory, rows);
 }
 function forbidEffects(t: test.TestContext) {
-  for (const method of ['client', 'save', 'saveNow', 'finalize', 'inventory', 'validate'])
+  interceptEvery(() => {
+    throw Error('historical-query-called-client');
+  }, t);
+  for (const method of ['save', 'saveNow', 'finalize', 'inventory', 'validate'])
     t.mock.method(FrozenBrowserValidator.prototype, method as never, () => {
       throw Error(`historical-query-called-${method}`);
     });
