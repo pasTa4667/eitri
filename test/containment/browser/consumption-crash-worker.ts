@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { forbiddenWorkspace } from './controller-worker-association-fixture.ts';
-import { WorkspaceStore, virtualPath } from '../src/workspace.ts';
+import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
+import { WorkspaceStore, virtualPath } from '../../../src/workspace.ts';
 import { join } from 'node:path';
+import { dockerTranscript } from '../support/docker-transcript.ts';
+import { openConsumption } from '../../../src/containment/browser/worker-journal.ts';
 
 const [directory, identity, accepted, point] = process.argv.slice(2);
 const workspace =
@@ -12,10 +13,12 @@ const workspace =
         regressionDirectory: virtualPath('test/regression'),
       })
     : forbiddenWorkspace;
-const journal = await FrozenBrowserValidator.open({
+// The parent's engine, rebuilt from the state file it shares beside the journal.
+const docker = dockerTranscript(join(directory, '..', 'transcript.json'));
+const journal = await openConsumption({
   directory,
   workspace,
-  mode: 'consumption-only',
+  docker,
   expectedIdentity: JSON.parse(identity),
 });
 const original = DatabaseSync.prototype.exec;
@@ -29,20 +32,14 @@ DatabaseSync.prototype.exec = function (sql) {
   process.send?.('consumption-staged');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 };
-if (point === 'execution') {
-  const client = Reflect.get(FrozenBrowserValidator.prototype, 'client');
-  Reflect.set(
-    FrozenBrowserValidator.prototype,
-    'client',
-    async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const result = await Reflect.apply(client, this, args);
-      if ((args[0] as string[])[0] === 'start') {
-        process.send?.('consumption-executed');
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-      }
-      return result;
-    },
-  );
-}
+if (point === 'execution')
+  docker.intercept(async (request, next) => {
+    const result = await next(request);
+    if (request.args[0] === 'start') {
+      process.send?.('consumption-executed');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    }
+    return result;
+  });
 await journal.consume(JSON.parse(accepted), () => 60000, new AbortController().signal);
 throw Error('missed-consumption-checkpoint');

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { consumptionController } from './controller-worker-consumption-fixture.ts';
 import { gate, sources } from './controller-worker-association-fixture.ts';
-import { traceAdmissionEffects } from './worker-admission-fixture.ts';
+import { traceAdmissionEffects } from './containment/support/admission-effects.ts';
 import type { Action, Case } from '../src/domain.ts';
 
 for (const kind of ['baseline', 'browser'] as const)

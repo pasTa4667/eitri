@@ -16,13 +16,9 @@ import type {
   Case,
   CheckCallbackResult,
 } from '../../../src/domain.ts';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
-import {
-  forbiddenWorkspace,
-  journalRows,
-  offline,
-} from '../../controller-worker-association-fixture.ts';
-import { transcript } from '../../frozen-browser-consumption-fixture.ts';
+import { createWorkerJournal } from '../../../src/containment/browser/index.ts';
+import { offline } from '../../controller-worker-association-fixture.ts';
+import { dockerTranscript, useDocker } from '../../containment/support/docker-transcript.ts';
 
 export type CheckAdapter = (
   request: AdmittedCheckRequest,
@@ -56,7 +52,6 @@ export async function harness(t: TestContext, setup: Setup = {}) {
   await mkdir(directory, { mode: 0o700 });
   const db = new DatabaseSync(join(directory, 'catalogue.sqlite'));
   db.exec(schema);
-  let restorePath = () => {};
   let options: ValidationOptions = {
     ...(setup.check ? { check: setup.check } : {}),
     ...(setup.fault ? { fault: setup.fault } : {}),
@@ -65,39 +60,16 @@ export async function harness(t: TestContext, setup: Setup = {}) {
   if (setup.worker) {
     const journalDirectory = join(root, 'journal');
     await mkdir(journalDirectory, { mode: 0o700 });
-    await (
-      await FrozenBrowserValidator.open({
-        directory: journalDirectory,
-        workspace: forbiddenWorkspace,
-      })
-    ).close();
-    const { meta } = journalRows(journalDirectory);
+    const identity = await createWorkerJournal(journalDirectory);
     options = {
       ...options,
-      offlineWorkerJournal: {
-        directory: journalDirectory,
-        ownerId: meta.owner,
-        configurationDigest: meta.configurationDigest,
-      },
+      offlineWorkerJournal: { directory: journalDirectory, ...identity },
       offlineWorkerAcceptance: true,
       offlineWorkerConsumption: true,
     };
-    const bin = join(root, 'bin');
-    await mkdir(bin);
     const state = join(root, 'transcript.json');
-    const script = join(root, 'transcript.mjs');
     await writeFile(state, JSON.stringify({ mode: 'normal', calls: [] }));
-    await writeFile(script, transcript);
-    await writeFile(
-      join(bin, 'docker'),
-      `#!${process.execPath}\nprocess.argv.splice(2,0,${JSON.stringify(state)});await import(${JSON.stringify(new URL(`file://${script}`).href)});\n`,
-      { mode: 0o700 },
-    );
-    const path = process.env.PATH;
-    process.env.PATH = `${bin}:${path}`;
-    restorePath = () => {
-      process.env.PATH = path;
-    };
+    useDocker(t, dockerTranscript(state));
   }
   options = normalizeValidationOptions(options);
 
@@ -185,7 +157,6 @@ export async function harness(t: TestContext, setup: Setup = {}) {
       await validation.close();
       db.close();
     } finally {
-      restorePath();
       await rm(root, { recursive: true, force: true });
     }
   });

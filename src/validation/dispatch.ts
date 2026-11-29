@@ -8,8 +8,11 @@ import type {
   CheckCallbackResult,
   CheckExecution,
 } from '../domain.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../frozen-browser.ts';
-import type { FrozenBrowserAcceptance, FrozenBrowserConsumption } from '../frozen-browser.ts';
+import { frozenBrowserRequest } from '../containment/browser/index.ts';
+import type {
+  FrozenBrowserAcceptance,
+  FrozenBrowserConsumption,
+} from '../containment/browser/index.ts';
 import { sha256 } from '../workspace.ts';
 import type { SavedReceipt, WorkspaceStore } from '../workspace.ts';
 import { sameAction } from './action-source.ts';
@@ -26,6 +29,7 @@ import type {
 } from './types.ts';
 import { captureWorkerExecutionAnchor, sourceAuthorityValue } from './worker-facts.ts';
 import { WorkerExecutionScope } from './worker-execution-scope.ts';
+import { browserJournal } from './worker-journal.ts';
 import type { WorkerJournal } from './worker-journal.ts';
 
 export type CheckAdapter = (
@@ -207,15 +211,8 @@ export class CheckDispatch {
               () =>
                 this.ports.serial(async () => {
                   assertCurrentAuthority();
-                  const binding = this.options.offlineWorkerJournal!;
-                  return FrozenBrowserValidator.open({
-                    directory: binding.directory,
+                  return browserJournal(this.options.offlineWorkerJournal!).consumer({
                     workspace: this.ports.workspaces(),
-                    mode: 'consumption-only',
-                    expectedIdentity: {
-                      ownerId: binding.ownerId,
-                      configurationDigest: sha256(binding.configurationDigest),
-                    },
                   });
                 }),
               () => {
@@ -256,24 +253,10 @@ export class CheckDispatch {
                 accept: () =>
                   this.ports.serial(async () => {
                     assertCurrentAuthority();
-                    const binding = this.options.offlineWorkerJournal!;
-                    const journal = await FrozenBrowserValidator.open({
-                      directory: binding.directory,
-                      workspace: this.ports.workspaces(),
-                      mode: 'acceptance-only',
-                      expectedIdentity: {
-                        ownerId: binding.ownerId,
-                        configurationDigest: sha256(binding.configurationDigest),
-                      },
-                    });
-                    let accepted: FrozenBrowserAcceptance;
-                    try {
-                      assertCurrentAuthority();
-                      accepted = await journal.accept(workerRequest, assertCurrentAuthority);
-                      assertCurrentAuthority();
-                    } finally {
-                      await journal.close();
-                    }
+                    // The journal checks authority once held and again before release.
+                    const accepted: FrozenBrowserAcceptance = await browserJournal(
+                      this.options.offlineWorkerJournal!,
+                    ).accept(workerRequest, assertCurrentAuthority);
                     assertCurrentAuthority();
                     return accepted;
                   }),
@@ -416,16 +399,9 @@ export class CheckDispatch {
           const acquisition = this.ports.serial(async () => {
             authority.assertCurrent();
             if (this.workers.scopes.size !== 0) fail('worker-history-busy');
-            const history = await FrozenBrowserValidator.readConsumedReport({
-              directory: binding.directory,
-              expectedIdentity: {
-                ownerId: binding.ownerId,
-                configurationDigest: sha256(binding.configurationDigest),
-              },
-              consumedRun: {
-                ...authority.anchor.facts.consumedRun,
-                requestDigest: sha256(authority.anchor.facts.consumedRun.requestDigest),
-              },
+            const history = await browserJournal(binding).consumedReport({
+              ...authority.anchor.facts.consumedRun,
+              requestDigest: sha256(authority.anchor.facts.consumedRun.requestDigest),
             });
             authority.assertCurrent();
             if (history.state !== 'settled') fail('consumed-check-not-settled');

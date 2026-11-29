@@ -24,13 +24,30 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserJournal, RecoveryInventory } from '../src/frozen-browser.ts';
-import { digest } from '../src/domain.ts';
-import { profileNameDefinition } from '../src/profile-name-definition.ts';
-import { namespaceChrootPolicy } from '../prototypes/chromium/policy.mjs';
-import { checksum } from '../src/artifacts.ts';
-import { WorkspaceStore, caseId, repositoryId, requestId, virtualPath } from '../src/workspace.ts';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
+import { frozenBrowserRequest } from '../../../src/containment/browser/index.ts';
+import {
+  openConsumption,
+  openDirect,
+  openInventory,
+} from '../../../src/containment/browser/worker-journal.ts';
+import type {
+  FrozenBrowserJournal,
+  RecoveryInventory,
+} from '../../../src/containment/browser/types.ts';
+import { digest } from '../../../src/domain.ts';
+import { profileNameDefinition } from '../../../src/profile-name-definition.ts';
+import { namespaceChrootPolicy } from '../../../prototypes/chromium/policy.mjs';
+import { checksum } from '../../../src/artifacts.ts';
+import {
+  WorkspaceStore,
+  caseId,
+  repositoryId,
+  requestId,
+  virtualPath,
+} from '../../../src/workspace.ts';
+import type { DockerClient } from '../../../src/containment/browser/index.ts';
+import { dockerTranscript, useDocker } from '../support/docker-transcript.ts';
 
 function processWitness(pid: string, ppid: string, nested = false) {
   return {
@@ -268,7 +285,7 @@ async function runTrustedDriver(
       '--input-type=module',
       '--eval',
       driverFixture,
-      fileURLToPath(new URL('../worker/frozen-browser/driver.mjs', import.meta.url)),
+      fileURLToPath(new URL('../../../worker/frozen-browser/driver.mjs', import.meta.url)),
       mode,
       JSON.stringify(processes),
       JSON.stringify(profileNameDefinition),
@@ -284,110 +301,6 @@ async function runTrustedDriver(
   return JSON.parse(Buffer.concat(output).toString());
 }
 
-const transcript = String.raw`
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { deflateSync, crc32 } from 'node:zlib';
-const hash = b => createHash('sha256').update(b).digest('hex');
-const path = process.argv[2];
-const args = process.argv.slice(3);
-if (args.shift() !== '--context' || args.shift() !== 'orbstack') throw Error('context');
-const state = JSON.parse(readFileSync(path));
-state.calls.push(args);
-const save = () => {
- writeFileSync(path+'.next', JSON.stringify(state));
- renameSync(path+'.next', path);
-};
-const output = value => { save(); process.stdout.write(JSON.stringify(value)); };
-const plain = value => { save(); process.stdout.write(value); };
-const baseId = 'sha256:57911b2d47725e1d19e25203b82d7c90a3160da1815f78a9c66b42a89dd1ddff';
-const derived = 'sha256:' + 'd'.repeat(64), cid = 'c'.repeat(64);
-const base = { Id: baseId, Architecture: 'arm64', Os: 'linux', RootFS: {Type: 'layers', Layers: ['sha256:'+'b'.repeat(64)]}, Config: {Env:['HOME=/tmp','PATH=/usr/local/bin:/usr/bin:/bin'], OnBuild:null} };
-const opt = name => args[args.indexOf(name)+1];
-const commandConfig = kind => state.commandConfig?.[kind] ?? {Cmd:[]};
-if (args[0] === 'version') output(state.server ?? {Version:'29.8.2', Arch:'arm64', GitCommit:'8af9fe3'});
-else if (args[0] === 'info') output(['name=seccomp,profile=builtin']);
-else if (args[0] === 'build') {
- const chunks=[]; let total=0;
- for await (const b of process.stdin) {
-  total+=b.length; if(total>40*1024**2) throw Error('context-overflow');
-  chunks.push(b);
- }
- const tar=Buffer.concat(chunks); state.contextBytes=tar.length;
- if(state.mode==='capture-context') writeFileSync(path+'.tar',tar);
- let offset=0, nextPath; const files={};
- while (offset+512<=tar.length && tar[offset]) {
-  const h=tar.subarray(offset,offset+512), size=parseInt(h.toString('ascii',124,136),8)||0;
-  const b=tar.subarray(offset+512,offset+512+size);
-  if (h.toString('ascii',156,157)==='x') nextPath=b.toString().match(/ path=(.*)\n/)[1];
-  else {
-   const name=nextPath??h.toString('utf8',0,100).replace(/\0.*$/s,'');
-   if (h.toString('ascii',156,157)==='0') files[name]=b;
-   nextPath=undefined;
-  }
-  offset+=512+Math.ceil(size/512)*512;
- }
- if (!files.Dockerfile || /\nRUN /.test(files.Dockerfile.toString())) throw Error('not COPY only');
- state.assets=Object.fromEntries(['driver.mjs','watchdog.mjs','scenario.json'].map(k=>[k,hash(files[k])]));
- state.manifest=Object.entries(files).filter(([p])=>p.startsWith('rootfs/snapshot/')).map(([p,b])=>({path:p.slice(16),size:b.length,sha256:hash(b)})).sort((a,b)=>a.path<b.path?-1:1);
- state.labels=Object.fromEntries(args.flatMap((v,i)=>v==='--label'?[args[i+1].split('=')]:[]));
- state.tag=opt('--tag');
- if (state.mode==='build-hang') { save(); setInterval(()=>{},1000); }
- else { state.image=true; plain('COPY complete\n'); }
-} else if (args[0] === 'image' && args[1] === 'inspect') {
- if (args[2].startsWith('eitri-chromium-probe:')) output([base]);
- else if (state.image) output([{...base,Id:derived,RepoTags:[state.tag],RootFS:{Type:'layers',Layers:[...base.RootFS.Layers,'sha256:'+'e'.repeat(64)]},Config:{...base.Config,Labels:state.labels,Entrypoint:['/usr/local/bin/node','/opt/eitri/frozen-browser/watchdog.mjs'],...commandConfig('image'),User:'1001:1001',WorkingDir:'/opt/eitri'}}]);
- else {save(); process.exitCode=1;}
-} else if (args[0]==='create') {
- if(state.mode==='create-hang') {save();await new Promise(()=>setInterval(()=>{},1000));}
- const env=args.flatMap((v,i)=>v==='--env'?[args[i+1]]:[]);
- const policyArg=args.flatMap((v,i)=>v==='--security-opt'?[args[i+1]]:[]).find(v=>v.startsWith('seccomp='));
- state.container={Id:cid,Name:'/'+opt('--name'),Image:derived,Mounts:[],State:{Status:'created',ExitCode:0,OOMKilled:false},
-  Config:{Labels:state.labels,User:'1001:1001',WorkingDir:'/opt/eitri',Entrypoint:['/usr/local/bin/node','/opt/eitri/frozen-browser/watchdog.mjs'],...commandConfig('container'),StopTimeout:2,OpenStdin:false,Tty:false,Env:[...base.Config.Env,...env].reverse()},
-  HostConfig:{NetworkMode:'none',ReadonlyRootfs:true,Privileged:false,CapDrop:['ALL'],CapAdd:null,Memory:4294967296,MemorySwap:4294967296,NanoCpus:2e9,PidsLimit:256,IpcMode:'private',ShmSize:268435456,PublishAllPorts:false,AutoRemove:false,Runtime:'runc',CgroupnsMode:'private',RestartPolicy:{Name:'no',MaximumRetryCount:0},Tmpfs:{'/tmp':'rw,exec,nosuid,size=256m,uid=1001,gid=1001'},Ulimits:[{Name:'core',Hard:0,Soft:0}],SecurityOpt:['no-new-privileges','seccomp='+readFileSync(policyArg.slice(8),'utf8')]}};
- if(state.mode==='bad-env') state.container.Config.Env.push('HOME=/forged');
- if(state.mode==='bad-mount') state.container.Mounts.push({Source:'/host',Destination:'/snapshot'});
- plain(cid+'\n');
-} else if(args[0]==='container' && args[1]==='inspect') {
- if(state.container) {
-  if(state.container.State.Status==='created') state.appliedInspection={config:state.container.Config,hostConfig:state.container.HostConfig,mounts:state.container.Mounts};
-  output([state.container]);
- } else {save();process.exitCode=1;}
-} else if(args[0]==='start') {
- state.started=true; state.container.State.Status='exited';
- if(state.mode==='execution-hang') {state.container.State.Status='running';save();setInterval(()=>{},1000);}
- else {
- const bindings=Object.fromEntries(state.container.Config.Env.map(v=>[v.slice(0,v.indexOf('=')),v.slice(v.indexOf('=')+1)]));
- const sec=(pid,ppid,nested=false)=>({pid,ppid,startTicks:String(Number(pid)*100),state:'live',uid:[1001,1001,1001,1001],capEff:'0000000000000000',capPrm:'0000000000000000',capBnd:nested?'000001ffffffffff':'0000000000000000',nnp:'1',seccomp:'2',nspid:nested?pid+' 3':pid,userNamespace:nested?'user:[101]':'user:[100]',uidMap:nested?'1001 1001 1':'0 0 4294967295',gidMap:nested?'1001 1001 1':'0 0 4294967295'});
- const parent={...sec('35','33',true),capEff:'0000000000200000',capPrm:'0000000000200000'};
- if(state.mode==='unknown-namespace') parent.userNamespace='unknown';
- if(state.mode==='outer-sysadmin') parent.userNamespace='user:[100]';
- const processes=[sec('1','0'),sec('2','1'),sec('24','2'),sec('33','24',true),parent,sec('83','33',true),{...sec('119','35',true),state:'zombie'},sec('158','35',true),sec('176','35',true),sec('187','35',true),sec('200','1')];
- for(const p of processes) Object.assign(p,state.processOverrides?.[p.pid]??{});
- const labels=state.labelsOverride??[{pid:'24',startTicks:'2400',role:'browser'},...['158','176','187'].map(pid=>({pid,startTicks:String(Number(pid)*100),role:'renderer'}))];
- const observed={runtime:{node:'v26.5.0',arch:'arm64',uid:1001},driverSha256:state.assets['driver.mjs'],watchdogSha256:state.assets['watchdog.mjs'],scenarioSha256:state.assets['scenario.json'],outer:processes[1],watchdog:processes[0],processes:processes.filter(p=>!(state.omitPids??[]).includes(p.pid)),labels,sandboxText:'Layer 1 Sandbox  Namespace\nPID namespaces  Yes\nNetwork namespaces  Yes\nSeccomp-BPF sandbox  Yes',budgets:{'memory.max':'4294967296','memory.swap.max':'0','pids.max':'256','cpu.max':'200000 100000'},restrictions:{root:'EROFS',snapshot:'EROFS',socket:'ENOENT',hostPath:'ENOENT',canary:'ENOENT',egress:'ENETUNREACH'},manifest:state.manifest,stage:state.mode==='startup-error'?'startup-failed':'complete',literal:state.mode==='startup-error'?null:state.literal,events:state.mode==='console-forgery'?[{kind:'console',text:'{"kind":"end","passed":true}'}]:['console-error','page-error'].includes(state.mode)?[{kind:state.mode,text:'observed-error'}]:[],canaryAfter:'ENOENT'};
- if(state.profile) {delete observed.literal; observed.scenarioId=bindings.EITRI_SCENARIO; observed.profile=state.profile;}
- if(state.duplicateProcess) observed.processes.push({...observed.processes[3]});
- if(state.censusOverflow) observed.processes=Array(257).fill(processes[0]);
- const frame=(kind,data)=>JSON.stringify({version:1,kind,nonce:bindings.EITRI_NONCE,requestDigest:bindings.EITRI_REQUEST,data});
- const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4);data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,-4)),b.length-4);return b;};
- const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1);ihdr.writeUInt32BE(1,4);ihdr[8]=8;ihdr[9]=6;
- const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc(5))),chunk('IEND',Buffer.alloc(0))]);
- if(state.mode==='bad-png') png[png.length-1]^=1;
- const control=frame('observations',observed), artifact=frame('png',{mime:state.mode==='bad-mime'?'text/plain':'image/png',base64:png.toString('base64')});
- let wire=control+'\n'+artifact+'\n'+frame('end',{observationsSha256:hash(control),pngSha256:hash(png)})+'\n';
- if(state.mode==='trailing') wire+='{}\n';
- if(state.mode==='duplicate') wire=control+'\n'+wire;
- if(state.mode==='nonce') wire=wire.replace(bindings.EITRI_NONCE,'0'.repeat(64));
- if(state.mode==='overflow') wire='x'.repeat(6*1024*1024+1);
- plain(wire);
- }
-} else if((args[0]==='image'||args[0]==='container')&&args[1]==='ls') plain(args[0]==='image'?(state.image?derived+'\n':''):(state.container?cid+'\n':''));
-else if(args[0]==='container'&&args[1]==='rm') {if(state.mode==='cleanup-fail'){save();process.exitCode=1;}else{state.removedRunning=state.container.State.Status==='running';state.container=null;plain(cid+'\n');}}
-else if(args[0]==='image'&&args[1]==='rm') {state.image=false;plain('removed\n');}
-else throw Error('Unrecorded transcript command '+JSON.stringify(args));
-`;
-
 async function fixture(
   t: TestContext,
   mode = 'normal',
@@ -396,20 +309,13 @@ async function fixture(
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'eitri-frozen-validator-')));
   const workspaceRoot = join(root, 'workspace'),
-    directory = join(root, 'validator'),
-    bin = join(root, 'bin');
-  for (const path of [workspaceRoot, directory, bin]) await mkdir(path, { mode: 0o700 });
+    directory = join(root, 'validator');
+  for (const path of [workspaceRoot, directory]) await mkdir(path, { mode: 0o700 });
   const statePath = join(root, 'transcript.json');
   await writeFile(statePath, JSON.stringify({ mode, literal, calls: [] }));
-  const script = join(bin, 'transcript.mjs');
-  await writeFile(script, transcript);
-  await writeFile(
-    join(bin, 'docker'),
-    `#!${process.execPath}\nprocess.argv.splice(2,0,${JSON.stringify(statePath)});await import(${JSON.stringify(new URL(`file://${script}`).href)});\n`,
-  );
-  await chmod(join(bin, 'docker'), 0o700);
-  const previousPath = process.env.PATH;
-  process.env.PATH = bin;
+  // Every validator this test opens reaches the in-process engine, never the real Docker CLI.
+  const engine: { docker: DockerClient } = { docker: dockerTranscript(statePath) };
+  useDocker(t, (request) => engine.docker(request));
   const store = await WorkspaceStore.open({
     directory: workspaceRoot,
     regressionDirectory: virtualPath('test/regression'),
@@ -435,7 +341,7 @@ async function fixture(
   });
   if (w.state !== 'ready') throw Error('not-ready');
   const frozen = await store.freeze(cid, w.checkpoint.revision);
-  const validator = await FrozenBrowserValidator.open({ workspace: store, directory });
+  const validator = await openDirect({ workspace: store, directory });
   const request = frozenBrowserRequest({
     frozen,
     action: { caseId: cid, actionId: randomUUID(), epoch: 0 },
@@ -448,7 +354,6 @@ async function fixture(
       await validator.close();
       await store.close();
     } finally {
-      process.env.PATH = previousPath;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -459,6 +364,7 @@ async function fixture(
     validator,
     request,
     statePath,
+    engine,
     async state(): Promise<Record<string, unknown>> {
       return JSON.parse(await readFile(statePath, 'utf8'));
     },
@@ -488,7 +394,7 @@ test('frozen engine pins fresh journals to the modern policy and reopens settled
   });
   assert.equal(report.evidence?.provenance.engine.version, '29.8.2');
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -552,7 +458,9 @@ test('frozen engine preserves the legacy engine policy, rejects cross-policy exe
   const f = await fixture(t);
   await f.validator.close();
   const legacyPolicy = namespaceChrootPolicy(
-    await readFile(new URL('../prototypes/chromium/seccomp/docker-29.4.0.json', import.meta.url)),
+    await readFile(
+      new URL('../../../prototypes/chromium/seccomp/docker-29.4.0.json', import.meta.url),
+    ),
   );
   await writeFile(join(f.directory, 'seccomp.json'), legacyPolicy);
   const db = new DatabaseSync(join(f.directory, 'journal.sqlite'));
@@ -560,7 +468,7 @@ test('frozen engine preserves the legacy engine policy, rejects cross-policy exe
   meta.configurationDigest = '558dc7d7d63718a247f90ad75d6148061dfe9148a90ca9e73b13b6a6de40397c';
   db.prepare('UPDATE meta SET body=?, digest=?').run(JSON.stringify(meta), digest(meta));
   db.close();
-  const legacy = await FrozenBrowserValidator.open({ workspace: f.store, directory: f.directory });
+  const legacy = await openDirect({ workspace: f.store, directory: f.directory });
   t.after(() => legacy.close());
   assert.equal((await legacy.validate(f.request, signal())).outcome.kind, 'infrastructure-failed');
   assert.deepEqual((await f.state()).calls, [['version', '--format', '{{json .Server}}']]);
@@ -588,7 +496,7 @@ test('frozen engine preserves the legacy engine policy, rejects cross-policy exe
     'c85c2b40abc8ca15cace108b94f91e337b73313c8288b03c41d1ca51fe239bd7',
   );
   await legacy.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -815,14 +723,14 @@ test('frozen browser COPY context fixes trusted asset mode 0555 and preserves sn
             JSON.stringify({
               ...JSON.parse(
                 await readFile(
-                  new URL('../worker/frozen-browser/scenario.json', import.meta.url),
+                  new URL('../../../worker/frozen-browser/scenario.json', import.meta.url),
                   'utf8',
                 ),
               ),
               profile: profileNameDefinition,
             }),
           )
-        : await readFile(new URL(`../worker/frozen-browser/${name}`, import.meta.url)),
+        : await readFile(new URL(`../../../worker/frozen-browser/${name}`, import.meta.url)),
     );
     assert.equal((await stat(join(extracted, name))).mode & 0o777, 0o444);
   }
@@ -877,7 +785,7 @@ test('frozen browser literal A after B has host evidence, detached cache and per
     /identity-conflict/,
   );
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -930,7 +838,7 @@ test('frozen browser empty inspected Cmd forms persist canonically and reopen wi
         } finally {
           db.close();
         }
-        const reopened = await FrozenBrowserValidator.open({
+        const reopened = await openDirect({
           workspace: f.store,
           directory: f.directory,
         });
@@ -974,7 +882,7 @@ test('frozen browser rejects nonempty and malformed raw Cmd before container sta
           kind === 'container',
         );
         await f.validator.close();
-        const reopened = await FrozenBrowserValidator.open({
+        const reopened = await openDirect({
           workspace: f.store,
           directory: f.directory,
         });
@@ -1024,7 +932,7 @@ test('frozen browser reopen rejects noncanonical persisted Cmd in recorded and s
             digest(value),
           );
           await assert.rejects(
-            FrozenBrowserValidator.open({ workspace: f.store, directory: f.directory }),
+            openDirect({ workspace: f.store, directory: f.directory }),
             cmd === undefined ? /invalid-frozen-browser-fields/ : /corrupt-committed-bindings/,
             `${kind} Cmd ${JSON.stringify(cmd)}`,
           );
@@ -1248,7 +1156,7 @@ test('frozen browser lost build remains uncertain and blocks new attempts across
     code: 'daemon-build-unresolved',
   });
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -1303,7 +1211,7 @@ test('frozen browser reservations are nonrefundable and persist through all 16 f
     );
   }
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -1338,7 +1246,7 @@ test('frozen browser rejects unowned, linked, missing-accounting and replaced st
         db.close();
       }
       await assert.rejects(
-        FrozenBrowserValidator.open({ workspace: f.store, directory: f.directory }),
+        openDirect({ workspace: f.store, directory: f.directory }),
         /validator|unsafe/,
       );
       if (mode === 'unowned')
@@ -1363,7 +1271,7 @@ test(
     assert.equal((await readdir(f.directory)).includes('journal.sqlite-journal'), true);
     child.kill('SIGKILL');
     await once(child, 'close');
-    const reopened = await FrozenBrowserValidator.open({
+    const reopened = await openDirect({
       workspace: f.store,
       directory: f.directory,
     });
@@ -1389,8 +1297,10 @@ test(
           script,
           `
       import { DatabaseSync } from 'node:sqlite';
-      import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
-      import { WorkspaceStore, virtualPath } from ${JSON.stringify(new URL('../src/workspace.ts', import.meta.url).href)};
+      import { frozenBrowserRequest } from ${JSON.stringify(new URL('../../../src/containment/browser/index.ts', import.meta.url).href)};
+      import { openDirect, openInventory } from ${JSON.stringify(new URL('../../../src/containment/browser/worker-journal.ts', import.meta.url).href)};
+      import { WorkspaceStore, virtualPath } from ${JSON.stringify(new URL('../../../src/workspace.ts', import.meta.url).href)};
+      import { dockerTranscript } from ${JSON.stringify(new URL('../support/docker-transcript.ts', import.meta.url).href)};
       let committing = '';
       const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };
       const originalPrepare = DatabaseSync.prototype.prepare;
@@ -1414,7 +1324,7 @@ test(
         return result;
       };
       const store = await WorkspaceStore.open({directory:${JSON.stringify(join(f.root, 'workspace'))},regressionDirectory:virtualPath('test/regression')});
-      const validator = await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
+      const validator = await openDirect({workspace:store,directory:${JSON.stringify(f.directory)},docker:dockerTranscript(${JSON.stringify(f.statePath)})});
       await validator.validate(frozenBrowserRequest(${JSON.stringify(f.request)}), new AbortController().signal);
     `,
         );
@@ -1427,7 +1337,7 @@ test(
           directory: join(f.root, 'workspace'),
           regressionDirectory: virtualPath('test/regression'),
         });
-        const reopened = await FrozenBrowserValidator.open({
+        const reopened = await openDirect({
           workspace: store,
           directory: f.directory,
         });
@@ -1459,7 +1369,7 @@ test('frozen browser committed observation survives failed cleanup and exact rep
     code: 'owned-cleanup-unconfirmed',
   });
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -1489,7 +1399,7 @@ test('frozen browser lost create response does not misreport a still-pending nam
     code: 'owned-cleanup-unconfirmed',
   });
   await f.validator.close();
-  const reopened = await FrozenBrowserValidator.open({
+  const reopened = await openDirect({
     workspace: f.store,
     directory: f.directory,
   });
@@ -1518,7 +1428,7 @@ test('frozen browser refuses an eligible committed outcome without its complete 
     db.close();
   }
   await assert.rejects(
-    FrozenBrowserValidator.open({ workspace: f.store, directory: f.directory }),
+    openDirect({ workspace: f.store, directory: f.directory }),
     /missing-committed-evidence/,
   );
   assert.deepEqual(await readFile(join(f.directory, 'owner.json')), marker);
@@ -1539,13 +1449,13 @@ function journalRows(directory: string) {
   }
 }
 
+// Replaces the engine with one that records the (last) command it receives and exits 97.
 async function journalSentinel(f: Awaited<ReturnType<typeof fixture>>) {
   const log = join(f.root, 'forbidden-docker.json');
-  await writeFile(
-    join(f.root, 'bin', 'docker'),
-    `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))); process.exitCode=97;\n`,
-    { mode: 0o700 },
-  );
+  f.engine.docker = async ({ args }) => {
+    await writeFile(log, JSON.stringify(args));
+    return { kind: 'exited', status: 97, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  };
   return log;
 }
 
@@ -1675,18 +1585,17 @@ async function seedRecoveryInventory(
 }
 
 function openJournal(directory: string) {
-  return FrozenBrowserValidator.open({
+  return openInventory({
     directory,
     workspace: forbiddenWorkspace,
-    mode: 'journal-only',
   });
 }
 
-test('frozen browser opening mode keeps journal-only immutable across immediate caller mutation', async (t) => {
+test('frozen browser inventory role snapshots its options across immediate caller mutation', async (t) => {
   for (const populated of [false, true])
     for (const mutate of [false, true])
       await t.test(
-        `${populated ? 'populated' : 'empty'}, ${mutate ? 'deleted mode' : 'valid journal-only'}`,
+        `${populated ? 'populated' : 'empty'}, ${mutate ? 'moved directory' : 'unchanged options'}`,
         async (t) => {
           const f = await fixture(t);
           const expected = populated ? await seedRecoveryInventory(f) : null;
@@ -1696,16 +1605,12 @@ test('frozen browser opening mode keeps journal-only immutable across immediate 
             await mkdir(f.directory, { mode: 0o700 });
           }
           const log = await journalSentinel(f);
-          const options = {
-            directory: f.directory,
-            workspace: forbiddenWorkspace,
-            mode: 'journal-only' as const,
-          };
-          const opening = FrozenBrowserValidator.open(options).then((handle) => {
+          const options = { directory: f.directory, workspace: forbiddenWorkspace };
+          const opening = openInventory(options).then((handle) => {
             t.after(() => handle.close());
             return handle;
           });
-          if (mutate) Reflect.deleteProperty(options, 'mode');
+          if (mutate) options.directory = join(f.root, 'missing');
           if (populated) {
             const journal = await opening;
             assert.deepEqual(Reflect.ownKeys(journal), ['inventory', 'close']);
@@ -1723,11 +1628,11 @@ test('frozen browser opening mode keeps journal-only immutable across immediate 
       );
 });
 
-test('frozen browser opening mode keeps default execution across immediate caller mutation', async (t) => {
+test('frozen browser direct validation snapshots its options across immediate caller mutation', async (t) => {
   for (const populated of [false, true])
     for (const mutate of [false, true])
       await t.test(
-        `${populated ? 'populated' : 'empty'}, ${mutate ? 'added journal-only' : 'valid default'}`,
+        `${populated ? 'populated' : 'empty'}, ${mutate ? 'moved directory' : 'unchanged options'}`,
         async (t) => {
           const f = await fixture(t);
           if (populated) await seedRecoveryInventory(f);
@@ -1737,23 +1642,17 @@ test('frozen browser opening mode keeps default execution across immediate calle
             await mkdir(f.directory, { mode: 0o700 });
           }
           const log = await journalSentinel(f);
-          const options: {
-            directory: string;
-            workspace: WorkspaceStore;
-            mode?: 'journal-only';
-          } = { directory: f.directory, workspace: f.store };
-          const opening = FrozenBrowserValidator.open(options).then((handle) => {
+          const options = { directory: f.directory, workspace: f.store };
+          const opening = openDirect(options).then((handle) => {
             t.after(() => handle.close());
             return handle;
           });
-          if (mutate) options.mode = 'journal-only';
+          if (mutate) options.directory = join(f.root, 'missing');
           const validator = await opening;
           assert.equal(validator instanceof FrozenBrowserValidator, true);
           assert.equal(typeof validator.validate, 'function');
           if (populated)
             assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), [
-              '--context',
-              'orbstack',
               'container',
               'ls',
               '--all',
@@ -1774,57 +1673,6 @@ test('frozen browser opening mode keeps default execution across immediate calle
             assert.deepEqual(runs, []);
             await assert.rejects(readFile(log), { code: 'ENOENT' });
           }
-        },
-      );
-});
-
-test('frozen browser opening mode rejects malformed runtime values without effects or leaked ownership', async (t) => {
-  for (const populated of [false, true])
-    for (const mode of ['journal-onyl', null, true, false, {}, 0, 1])
-      await t.test(
-        `${populated ? 'populated' : 'empty'}, mode=${JSON.stringify(mode)}`,
-        async (t) => {
-          const f = await fixture(t);
-          const expected = populated ? await seedRecoveryInventory(f) : null;
-          if (!populated) {
-            await f.validator.close();
-            await rm(f.directory, { recursive: true });
-            await mkdir(f.directory, { mode: 0o700 });
-          }
-          const log = await journalSentinel(f);
-          const names = (await readdir(f.directory)).sort();
-          const bytes = await Promise.all(names.map((name) => readFile(join(f.directory, name))));
-          const before = populated ? journalRows(f.directory) : null;
-          const options = { directory: f.directory, workspace: forbiddenWorkspace };
-          Reflect.set(options, 'mode', mode);
-          await assert.rejects(
-            FrozenBrowserValidator.open(options).then((handle) => {
-              t.after(() => handle.close());
-              return handle;
-            }),
-            /invalid-validator-mode/,
-          );
-          assert.deepEqual((await readdir(f.directory)).sort(), names);
-          assert.deepEqual(
-            await Promise.all(names.map((name) => readFile(join(f.directory, name)))),
-            bytes,
-          );
-          if (populated) {
-            assert.deepEqual(journalRows(f.directory), before);
-            const journal = await openJournal(f.directory);
-            t.after(() => journal.close());
-            assert.deepEqual(await journal.inventory(), expected);
-          } else {
-            Reflect.deleteProperty(options, 'mode');
-            const validator = await FrozenBrowserValidator.open(options);
-            t.after(() => validator.close());
-            assert.equal(validator instanceof FrozenBrowserValidator, true);
-            const { meta, runs } = journalRows(f.directory);
-            assert.equal(meta.attempts, 0);
-            assert.equal(meta.contribution, 0);
-            assert.deepEqual(runs, []);
-          }
-          await assert.rejects(readFile(log), { code: 'ENOENT' });
         },
       );
 });
@@ -1855,11 +1703,9 @@ test('frozen browser journal inventory preserves literal identity, accounting, l
   assert.deepEqual(await reopened.inventory(), expected);
   await reopened.close();
   await assert.rejects(readFile(log), { code: 'ENOENT' });
-  const execute = await FrozenBrowserValidator.open({ directory: f.directory, workspace: f.store });
+  const execute = await openDirect({ directory: f.directory, workspace: f.store });
   t.after(() => execute.close());
   assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), [
-    '--context',
-    'orbstack',
     'container',
     'ls',
     '--all',
@@ -1943,7 +1789,9 @@ async function killJournalChild(
     script,
     `
     import { DatabaseSync } from 'node:sqlite';
-    import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
+    import { frozenBrowserRequest } from ${JSON.stringify(new URL('../../../src/containment/browser/index.ts', import.meta.url).href)};
+      import { openDirect, openInventory } from ${JSON.stringify(new URL('../../../src/containment/browser/worker-journal.ts', import.meta.url).href)};
+    import { dockerTranscript } from ${JSON.stringify(new URL('../support/docker-transcript.ts', import.meta.url).href)};
     const boundary = ${JSON.stringify(boundary)};
     let saving = '';
     const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };
@@ -1967,11 +1815,11 @@ async function killJournalChild(
           (saving === 'recorded' && boundary === 'recovery-after-commit'))) checkpoint();
       return result;
     };
-    const options = {directory:${JSON.stringify(f.directory)}, workspace:new Proxy({}, {get() { throw Error('workspace-effect'); }})};
+    const options = {directory:${JSON.stringify(f.directory)}, workspace:new Proxy({}, {get() { throw Error('workspace-effect'); }}), docker:dockerTranscript(${JSON.stringify(f.statePath)})};
     if (boundary === 'admission') {
-      const validator = await FrozenBrowserValidator.open(options);
+      const validator = await openDirect(options);
       await validator.validate(frozenBrowserRequest(${JSON.stringify(f.request)}), new AbortController().signal);
-    } else await FrozenBrowserValidator.open({...options,mode:'journal-only'});
+    } else await openInventory({...options,});
     throw Error('missed-checkpoint');
   `,
   );
@@ -2288,23 +2136,21 @@ test('profile-name-v1 binds execution, consumption and durable replay to its act
     role: 'candidate',
   });
   await f.validator.close();
-  const history = await FrozenBrowserValidator.open({
+  const history = await openInventory({
     workspace: f.store,
     directory: f.directory,
-    mode: 'journal-only',
   });
   const initial = await history.inventory();
   await history.close();
   const options = {
     workspace: f.store,
     directory: f.directory,
-    mode: 'consumption-only' as const,
     expectedIdentity: {
       ownerId: initial.ownerId,
       configurationDigest: initial.configurationDigest,
     },
   };
-  const journal = await FrozenBrowserValidator.open(options);
+  const journal = await openConsumption(options);
   const acceptance = await journal.accept(request, () => true);
   const consumed = await journal.consume(acceptance, () => 60000, signal());
   assert.equal(consumed.run.state, 'settled');
@@ -2317,7 +2163,7 @@ test('profile-name-v1 binds execution, consumption and durable replay to its act
   );
   const inventory = await journal.inventory();
   await journal.close();
-  const reopened = await FrozenBrowserValidator.open(options);
+  const reopened = await openConsumption(options);
   try {
     assert.deepEqual(await reopened.inventory(), inventory);
     const replay = await reopened.consume(acceptance, () => 60000, signal());

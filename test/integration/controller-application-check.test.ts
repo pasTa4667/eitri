@@ -16,9 +16,9 @@ import type { WorkerConsumedHistoryObservation } from '../../src/controller.ts';
 import type { Snapshot } from '../../src/domain.ts';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
 import { captureFixtureApplicationInput } from '../../src/fixture-profile-name.ts';
-import { FrozenBrowserValidator } from '../../src/frozen-browser.ts';
-import type { FrozenBrowserReport } from '../../src/frozen-browser.ts';
-import { repositoryId, sha256, virtualPath, WorkspaceStore } from '../../src/workspace.ts';
+import { createWorkerJournal } from '../../src/containment/browser/index.ts';
+import type { FrozenBrowserReport } from '../../src/containment/browser/index.ts';
+import { repositoryId, sha256, virtualPath } from '../../src/workspace.ts';
 
 if (
   process.env.EITRI_FROZEN_DOCKER_ACCEPTANCE !== '1' ||
@@ -56,30 +56,10 @@ for (const target of [
       t.diagnostic(root);
       const directory = join(root, 'controller');
       const journalDirectory = join(root, 'journal');
-      const bootstrapDirectory = join(root, 'bootstrap');
       await mkdir(journalDirectory, { mode: 0o700 });
-      await mkdir(bootstrapDirectory, { mode: 0o700 });
-      const bootstrap = await WorkspaceStore.open({
-        directory: bootstrapDirectory,
-        regressionDirectory: virtualPath('regression'),
-      });
-      const validator = await FrozenBrowserValidator.open({
-        directory: journalDirectory,
-        workspace: bootstrap,
-      });
-      await validator.close();
-      const journal = await FrozenBrowserValidator.open({
-        directory: journalDirectory,
-        workspace: bootstrap,
-        mode: 'journal-only',
-      });
-      const inventory = await journal.inventory();
-      await journal.close();
-      await bootstrap.close();
       const binding = {
         directory: journalDirectory,
-        ownerId: inventory.ownerId,
-        configurationDigest: inventory.configurationDigest,
+        ...(await createWorkerJournal(journalDirectory)),
       };
       let controller: Controller | undefined;
       t.after(async () => controller?.close());

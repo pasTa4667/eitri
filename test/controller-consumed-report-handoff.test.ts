@@ -10,8 +10,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserConsumptionJournal } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import type { AdmittedCheckRequest, CheckCallbackResult } from '../src/domain.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import { consumptionController, gateClient } from './controller-worker-consumption-fixture.ts';
@@ -36,26 +35,27 @@ const consume = async (
   return { type: 'consumed-browser' };
 };
 
+// The engine's container observes this literal.
 async function scriptLiteral(root: string, literal: 'A' | 'B') {
-  const path = join(root, 'transcript.mjs');
-  const script = await readFile(path, 'utf8');
-  await writeFile(path, script.replace("literal:'A'", `literal:'${literal}'`));
+  const path = join(root, 'transcript.json');
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), literal }));
 }
 
 function holdRead(t: TestContext) {
   const entered = gate(),
     release = gate();
-  const original = FrozenBrowserValidator.readConsumedReport;
-  FrozenBrowserValidator.readConsumedReport = async (options) => {
-    const history = await original.call(FrozenBrowserValidator, options);
-    entered.resolve();
-    await release.promise;
-    return history;
-  };
-  t.after(() => {
-    release.resolve();
-    FrozenBrowserValidator.readConsumedReport = original;
-  });
+  const original = WorkerJournal.prototype.consumedReport;
+  t.mock.method(
+    WorkerJournal.prototype,
+    'consumedReport',
+    async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+      const history = await Reflect.apply(original, this, args);
+      entered.resolve();
+      await release.promise;
+      return history;
+    },
+  );
+  t.after(() => release.resolve());
   return { entered: entered.promise, release: release.resolve };
 }
 
@@ -120,14 +120,15 @@ for (const literal of ['A', 'B'] as const)
     async (t) => {
       let f: Awaited<ReturnType<typeof consumptionController>>;
       const requests: unknown[] = [];
-      const original = FrozenBrowserValidator.readConsumedReport;
-      FrozenBrowserValidator.readConsumedReport = async (options) => {
-        requests.push(structuredClone(options.consumedRun));
-        return original.call(FrozenBrowserValidator, options);
-      };
-      t.after(() => {
-        FrozenBrowserValidator.readConsumedReport = original;
-      });
+      const original = WorkerJournal.prototype.consumedReport;
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumedReport',
+        function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+          requests.push(structuredClone(args[0]));
+          return Reflect.apply(original, this, args);
+        },
+      );
       f = await consumptionController(t, {
         check: async (r, source) => {
           if (r.kind === 'checkpoint')
@@ -233,16 +234,12 @@ for (const mode of ['infrastructure', 'cleanup-incomplete'] as const)
           join(f.root, 'transcript.json'),
           JSON.stringify({ mode: 'cleanup-fail', calls: [] }),
         );
-      else {
-        const path = join(f.root, 'transcript.mjs');
-        await writeFile(
-          path,
-          (await readFile(path, 'utf8')).replace(
-            "if (args[0] === 'version') output",
-            "if (args[0] === 'version') process.exitCode=97; else if (false) output",
-          ),
+      else
+        f.docker.intercept(async (request, next) =>
+          request.args[0] === 'version'
+            ? { kind: 'exited', status: 97, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+            : next(request),
         );
-      }
       const id = await f.add();
       const parked = await f.parked(id);
       assert.equal(parked.reason, 'tool-action-failed');
@@ -325,33 +322,33 @@ test(
     t.after(() => release.resolve());
     let released = false,
       reads = 0;
-    const originalOpen = FrozenBrowserValidator.open;
-    FrozenBrowserValidator.open = (async (
-      options: Parameters<typeof originalOpen>[0] & { mode?: string },
-    ) => {
-      const journal = await originalOpen(options);
-      if (options.mode !== 'consumption-only') return journal;
-      const held = journal as unknown as FrozenBrowserConsumptionJournal;
-      return {
-        ...held,
-        close: async () => {
-          closing.resolve();
-          await release.promise;
-          await held.close();
-          released = true;
-        },
-      };
-    }) as typeof originalOpen;
-    const originalRead = FrozenBrowserValidator.readConsumedReport;
-    FrozenBrowserValidator.readConsumedReport = async (options) => {
-      assert.equal(released, true);
-      reads++;
-      return originalRead.call(FrozenBrowserValidator, options);
-    };
-    t.after(() => {
-      FrozenBrowserValidator.open = originalOpen;
-      FrozenBrowserValidator.readConsumedReport = originalRead;
-    });
+    const originalConsumer = WorkerJournal.prototype.consumer;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'consumer',
+      async function (this: WorkerJournal, ...args: Parameters<typeof originalConsumer>) {
+        const held = await Reflect.apply(originalConsumer, this, args);
+        return {
+          ...held,
+          close: async () => {
+            closing.resolve();
+            await release.promise;
+            await held.close();
+            released = true;
+          },
+        };
+      },
+    );
+    const originalRead = WorkerJournal.prototype.consumedReport;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'consumedReport',
+      function (this: WorkerJournal, ...args: Parameters<typeof originalRead>) {
+        assert.equal(released, true);
+        reads++;
+        return Reflect.apply(originalRead, this, args);
+      },
+    );
     const f = await consumptionController(t, {
       check: async (_r, source) => {
         await source!.workerAcceptance!.accept();

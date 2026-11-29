@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
-  FrozenBrowserAdmissionObserver,
   FrozenBrowserAdmissionObservation,
-} from '../src/frozen-browser.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { traceAdmissionEffects } from './worker-admission-fixture.ts';
+  FrozenBrowserAdmissionObserver,
+} from '../../../src/containment/browser/types.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { traceAdmissionEffects } from '../support/admission-effects.ts';
 
 const signal = () => new AbortController().signal;
 const allowance = () => 60000;

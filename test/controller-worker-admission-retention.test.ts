@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserConsumption } from '../src/frozen-browser.ts';
+import type { FrozenBrowserConsumption } from '../src/containment/browser/index.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import { consumptionController, gateClient } from './controller-worker-consumption-fixture.ts';
 import {
@@ -13,8 +12,7 @@ import {
   until,
   forbiddenWorkspace,
 } from './controller-worker-association-fixture.ts';
-import { traceAdmissionEffects } from './worker-admission-fixture.ts';
-import { sha256 } from '../src/workspace.ts';
+import { traceAdmissionEffects } from './containment/support/admission-effects.ts';
 
 for (const kind of ['baseline', 'browser'] as const)
   test(`controller ${kind} facts are committed before executeAdmitted and frozen reads`, async (t) => {
@@ -164,15 +162,7 @@ for (const timing of ['completed-drain', 'during-close', 'abandoned'] as const)
     }
     await closing;
     assert.deepEqual(journalRows(f.journalDirectory), committed);
-    const journal = await FrozenBrowserValidator.open({
-      directory: f.journalDirectory,
-      workspace: forbiddenWorkspace,
-      mode: 'consumption-only',
-      expectedIdentity: {
-        ownerId: f.options.offlineWorkerJournal!.ownerId,
-        configurationDigest: sha256(f.options.offlineWorkerJournal!.configurationDigest),
-      },
-    });
+    const journal = await f.journal.consumer({ workspace: forbiddenWorkspace });
     const { kind: _kind, ...accepted } = committed.runs[0].acceptance;
     const historical = await journal.consume(
       accepted,

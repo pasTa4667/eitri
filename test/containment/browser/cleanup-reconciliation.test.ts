@@ -4,19 +4,28 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserConsumedRunKey } from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
-import { forbiddenWorkspace, journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
+import type { FrozenBrowserConsumedRunKey } from '../../../src/containment/browser/types.ts';
+import type { DockerResult } from '../../../src/containment/browser/index.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { forbiddenWorkspace, journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
 import {
   cleanupFixture,
   consumedRecord,
   otherAcceptance,
   selector,
   writeRows,
-} from './frozen-browser-cleanup-fixture.ts';
+} from '../support/cleanup-fixture.ts';
+import {
+  openAcceptance,
+  openDirect,
+  openInventory,
+  reconcileConsumed,
+} from '../../../src/containment/browser/worker-journal.ts';
 
+// Journal steps (guard, save/saveNow, finalize, close) have no public seam and no Docker command;
+// these tests hold or fail them on the internal validator directly.
 const prototype = FrozenBrowserValidator.prototype;
 const removed = { kind: 'owned-removed', cache: 'retained' };
 const incomplete = { kind: 'incomplete', cache: 'retained', code: 'owned-cleanup-unconfirmed' };
@@ -28,10 +37,8 @@ function replace(t: test.TestContext, name: string, value: unknown) {
   return original;
 }
 
-async function assertReleased(
-  options: Parameters<typeof FrozenBrowserValidator.reconcileConsumed>[0],
-) {
-  const journal = await FrozenBrowserValidator.open({ ...options, mode: 'journal-only' });
+async function assertReleased(options: Parameters<typeof reconcileConsumed>[0]) {
+  const journal = await openInventory({ ...options });
   await journal.close();
 }
 
@@ -83,7 +90,7 @@ test('reconcileConsumed repairs one nested record with evidence, exhausted quota
     workspace: forbiddenWorkspace,
     consumedRun: selector(rows.runs[0]),
   };
-  const result = await FrozenBrowserValidator.reconcileConsumed(options);
+  const result = await reconcileConsumed(options);
   assert.deepEqual(result, { ...consumed, run: { ...consumed.run, cleanup: removed } });
   assert.deepEqual(Object.keys(result).sort(), ['acceptanceId', 'run']);
   assert.equal('evidence' in result.run, false);
@@ -105,7 +112,7 @@ test('reconcileConsumed repairs one nested record with evidence, exhausted quota
     return Reflect.apply(originalExec, this, [sql]);
   };
   try {
-    assert.deepEqual(await FrozenBrowserValidator.reconcileConsumed(options), result);
+    assert.deepEqual(await reconcileConsumed(options), result);
   } finally {
     DatabaseSync.prototype.exec = originalExec;
   }
@@ -158,7 +165,7 @@ test('independent identity pins and exact consumed selectors reject before any r
   ];
   for (const consumedRun of wrongSelectors)
     await assert.rejects(
-      FrozenBrowserValidator.reconcileConsumed({ ...options, consumedRun }),
+      reconcileConsumed({ ...options, consumedRun }),
       /validator-identity-conflict/,
     );
   for (const expectedIdentity of [
@@ -167,7 +174,7 @@ test('independent identity pins and exact consumed selectors reject before any r
     { ...options.expectedIdentity, configurationDigest: sha256('f'.repeat(64)) },
   ])
     await assert.rejects(
-      FrozenBrowserValidator.reconcileConsumed({ ...options, expectedIdentity: expectedIdentity! }),
+      reconcileConsumed({ ...options, expectedIdentity: expectedIdentity! }),
       /worker-journal-identity-(required|mismatch)/,
     );
   assert.deepEqual(journalRows(f.directory), before);
@@ -217,7 +224,7 @@ test('strict selectors and identity snapshots reject exotic inputs without invok
   const before = journalRows(f.directory);
   for (const consumedRun of invalid)
     await assert.rejects(
-      FrozenBrowserValidator.reconcileConsumed({
+      reconcileConsumed({
         ...f.cleanupOptions,
         consumedRun: consumedRun as FrozenBrowserConsumedRunKey,
       }),
@@ -227,9 +234,7 @@ test('strict selectors and identity snapshots reject exotic inputs without invok
     new Proxy(f.cleanupOptions.expectedIdentity, {}),
     { ...f.cleanupOptions.expectedIdentity, ownerId: 'invalid' },
   ])
-    await assert.rejects(
-      FrozenBrowserValidator.reconcileConsumed({ ...f.cleanupOptions, expectedIdentity }),
-    );
+    await assert.rejects(reconcileConsumed({ ...f.cleanupOptions, expectedIdentity }));
   assert.equal(accessed, 0);
   assert.deepEqual(journalRows(f.directory), before);
   assert.deepEqual((await f.state()).calls, []);
@@ -243,7 +248,7 @@ test('all selected inputs are snapshotted before the first await', async (t) => 
     expectedIdentity: { ...f.cleanupOptions.expectedIdentity },
     consumedRun: { ...f.cleanupOptions.consumedRun },
   };
-  const running = FrozenBrowserValidator.reconcileConsumed(options);
+  const running = reconcileConsumed(options);
   options.directory = join(f.root, 'missing');
   options.workspace = new Proxy(forbiddenWorkspace, {
     get: () => {
@@ -266,7 +271,7 @@ test('existing-only acquisition rejects missing, unsafe and replaced storage wit
   const empty = join(f.root, 'empty');
   await mkdir(empty, { mode: 0o700 });
   await assert.rejects(
-    FrozenBrowserValidator.reconcileConsumed({ ...f.cleanupOptions, directory: empty }),
+    reconcileConsumed({ ...f.cleanupOptions, directory: empty }),
     /unowned-validator-directory/,
   );
   assert.deepEqual(await readdir(empty), []);
@@ -301,22 +306,31 @@ for (const point of ['guard', 'removal', 'settlement', 'close'] as const)
     const entered = deferred(),
       release = deferred();
     let gated = false;
-    const method = point === 'removal' ? 'client' : point === 'settlement' ? 'saveNow' : point;
-    const original = Reflect.get(prototype, method);
-    replace(t, method, async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const match =
-        point === 'removal'
-          ? (args[0] as string[])[0] === 'container' && (args[0] as string[])[1] === 'rm'
-          : point === 'settlement'
-            ? Reflect.get(args[0] as object, 'result').kind === 'settled'
-            : true;
+    const hold = async (match: boolean) => {
       if (!gated && match) {
         gated = true;
         entered.resolve();
         await release.promise;
       }
-      return Reflect.apply(original, this, args);
-    });
+    };
+    // Removal holds the engine's `container rm`; the other points hold private journal steps.
+    if (point === 'removal')
+      f.docker.intercept(async (request, next) => {
+        await hold(request.args[0] === 'container' && request.args[1] === 'rm');
+        return next(request);
+      }, t);
+    else {
+      const method = point === 'settlement' ? 'saveNow' : point;
+      const original = Reflect.get(prototype, method);
+      replace(t, method, async function (this: FrozenBrowserValidator, ...args: unknown[]) {
+        await hold(
+          point === 'settlement'
+            ? Reflect.get(args[0] as object, 'result').kind === 'settled'
+            : true,
+        );
+        return Reflect.apply(original, this, args);
+      });
+    }
     t.after(() => release.resolve());
     let finished = false;
     const running = f.reconcile().finally(() => {
@@ -326,23 +340,17 @@ for (const point of ['guard', 'removal', 'settlement', 'close'] as const)
     await entered.promise;
     await assert.rejects(f.reconcile(), /validator-already-open/);
     await assert.rejects(
-      FrozenBrowserValidator.reconcileConsumed({
+      reconcileConsumed({
         ...f.cleanupOptions,
         consumedRun: { ...f.cleanupOptions.consumedRun, acceptanceId: randomUUID() },
       }),
       /validator-already-open/,
     );
     await assert.rejects(f.open(), /validator-already-open/);
+    await assert.rejects(openAcceptance({ ...f.options }), /validator-already-open/);
+    await assert.rejects(openInventory({ ...f.options }), /validator-already-open/);
     await assert.rejects(
-      FrozenBrowserValidator.open({ ...f.options, mode: 'acceptance-only' }),
-      /validator-already-open/,
-    );
-    await assert.rejects(
-      FrozenBrowserValidator.open({ ...f.options, mode: 'journal-only' }),
-      /validator-already-open/,
-    );
-    await assert.rejects(
-      FrozenBrowserValidator.open({ directory: f.directory, workspace: forbiddenWorkspace }),
+      openDirect({ directory: f.directory, workspace: forbiddenWorkspace }),
       /validator-already-open/,
     );
     assert.equal(finished, false);
@@ -359,8 +367,8 @@ test('held owners prevent reconciliation until explicitly closed', async (t) => 
       mode === 'consumption-only'
         ? await f.open()
         : mode === 'acceptance-only'
-          ? await FrozenBrowserValidator.open({ ...f.options, mode })
-          : await FrozenBrowserValidator.open({ ...f.options, mode });
+          ? await openAcceptance({ ...f.options })
+          : await openInventory({ ...f.options });
     await assert.rejects(f.reconcile(), /validator-already-open/);
     await owner.close();
   }
@@ -390,8 +398,8 @@ for (const state of ['recorded', 'incomplete', 'pending'] as const)
         mode === 'consumption-only'
           ? await f.open()
           : mode === 'acceptance-only'
-            ? await FrozenBrowserValidator.open({ ...f.options, mode })
-            : await FrozenBrowserValidator.open({ ...f.options, mode });
+            ? await openAcceptance({ ...f.options })
+            : await openInventory({ ...f.options });
       assert.deepEqual(
         Object.keys(journal).sort(),
         mode === 'journal-only'
@@ -414,7 +422,7 @@ for (const state of ['recorded', 'incomplete', 'pending'] as const)
       await journal.close();
     }
     assert.deepEqual((await f.state()).calls, []);
-    const ordinary = await FrozenBrowserValidator.open({
+    const ordinary = await openDirect({
       directory: f.directory,
       workspace: forbiddenWorkspace,
     });
@@ -448,12 +456,11 @@ for (const problem of [
     const calls: string[][] = [];
     const deadlines: number[] = [];
     let bad = true;
-    const original = Reflect.get(prototype, 'client');
-    replace(t, 'client', async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      const words = args[0] as string[];
+    f.docker.intercept(async (request, next) => {
+      const words = [...request.args];
       calls.push(words);
-      deadlines.push(args[1] as number);
-      const reply = (value: string) => ({
+      deadlines.push(request.deadline);
+      const reply = (value: string): DockerResult => ({
         kind: 'exited',
         status: 0,
         stdout: Buffer.from(value),
@@ -465,8 +472,8 @@ for (const problem of [
         if (problem === 'timeout') return { kind: 'lost', code: 'client-timeout' };
         if (problem === 'client-failure') return { kind: 'lost', code: 'client-error' };
       }
-      const result = (await Reflect.apply(original, this, args)) as { stdout: Buffer };
-      if (bad && words[1] === 'inspect') {
+      const result = await next(request);
+      if (bad && words[1] === 'inspect' && result.kind === 'exited') {
         const parsed = JSON.parse(result.stdout.toString());
         if (words[0] === 'container') {
           if (problem === 'owner-label')
@@ -625,7 +632,7 @@ test('failed reconciliation retains ownership until private close drains', async
   });
   t.after(() => release.resolve());
   const running = assert.rejects(
-    FrozenBrowserValidator.reconcileConsumed({
+    reconcileConsumed({
       ...f.cleanupOptions,
       consumedRun: { ...f.cleanupOptions.consumedRun, runId: randomUUID() },
     }),
@@ -717,8 +724,7 @@ for (const version of [1, 2] as const)
     await assert.rejects(f.reconcile(), /validator-identity-conflict/);
     assert.deepEqual(journalRows(f.directory), rows);
     assert.deepEqual((await f.state()).calls, []);
-    const open = FrozenBrowserValidator.open;
-    const journal = await open({ ...f.options, mode: 'journal-only' });
+    const journal = await openInventory({ ...f.options });
     const inventory = await journal.inventory();
     assert.equal(inventory.attempts, version === 1 ? 1 : 0);
     assert.equal(inventory.runs[0].state, version === 1 ? 'recorded' : 'accepted');

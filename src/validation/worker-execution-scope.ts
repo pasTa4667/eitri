@@ -2,17 +2,19 @@ import { types } from 'node:util';
 import { ControlError } from '../domain.ts';
 import type {
   FrozenBrowserAcceptance,
-  FrozenBrowserAdmissionObserver,
+  FrozenBrowserAdmissionObservation,
   FrozenBrowserConsumption,
-  FrozenBrowserConsumptionJournal,
   FrozenBrowserRequest,
   RecoveryInventory,
-} from '../frozen-browser.ts';
+  WorkerConsumer,
+} from '../containment/browser/index.ts';
+
+type FrozenBrowserAdmissionObserver = (observation: FrozenBrowserAdmissionObservation) => undefined;
 
 export class WorkerExecutionScope {
   private live = true;
   private controller = new AbortController();
-  private journal?: Promise<FrozenBrowserConsumptionJournal>;
+  private journal?: Promise<WorkerConsumer>;
   private acceptance?: FrozenBrowserAcceptance;
   private consumption?: Promise<FrozenBrowserConsumption>;
   private operations = new Set<Promise<unknown>>();
@@ -21,13 +23,13 @@ export class WorkerExecutionScope {
   readonly signal = this.controller.signal;
 
   private request: FrozenBrowserRequest;
-  private open: () => Promise<FrozenBrowserConsumptionJournal>;
+  private open: () => Promise<WorkerConsumer>;
   private sample: () => number;
   private retain: FrozenBrowserAdmissionObserver;
 
   constructor(
     request: FrozenBrowserRequest,
-    open: () => Promise<FrozenBrowserConsumptionJournal>,
+    open: () => Promise<WorkerConsumer>,
     sample: () => number,
     retain: FrozenBrowserAdmissionObserver,
   ) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtemp, mkdir, realpath, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,8 +13,13 @@ import {
 import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux';
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserRequest } from '../src/frozen-browser.ts';
+import {
+  DirectValidator,
+  WorkerJournal,
+  createWorkerJournal,
+} from '../src/containment/browser/index.ts';
+import type { DockerClient, FrozenBrowserRequest } from '../src/containment/browser/index.ts';
+import { forbiddenDocker, useDocker } from './containment/support/docker-transcript.ts';
 import { digest } from '../src/domain.ts';
 import type { Check, CheckExecution, Intent } from '../src/domain.ts';
 import { repositoryId, virtualPath, WorkspaceStore } from '../src/workspace.ts';
@@ -188,39 +193,23 @@ export async function fixture(
   const directory = join(root, 'controller');
   const journalDirectory = join(root, 'journal');
   await mkdir(journalDirectory, { mode: 0o700 });
-  const validator = await FrozenBrowserValidator.open({
-    directory: journalDirectory,
-    workspace: forbiddenWorkspace,
-  });
-  await validator.close();
-  const { meta } = journalRows(journalDirectory);
-  const bin = join(root, 'bin');
-  await mkdir(bin);
-  const log = join(root, 'worker-called');
-  await writeFile(
-    join(bin, 'docker'),
-    `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(log)},'worker-called'); process.exitCode=97;\n`,
-    { mode: 0o700 },
-  );
-  const oldPath = process.env.PATH;
-  process.env.PATH = `${bin}:${oldPath}`;
-  const validate = FrozenBrowserValidator.prototype.validate;
+  const identity = await createWorkerJournal(journalDirectory);
+  // Validators the controller opens reach this engine; it forbids Docker until a test installs one.
+  const forbidden = forbiddenDocker();
+  const engine: { docker: DockerClient } = { docker: forbidden };
+  useDocker(t, (request) => engine.docker(request));
   let workerCalls = 0;
-  FrozenBrowserValidator.prototype.validate = async function () {
+  t.mock.method(DirectValidator.prototype, 'validate', async () => {
     workerCalls++;
     throw Error('forbidden-worker-invocation');
-  };
+  });
   let controller: Controller;
   let closed = false;
   const options = {
     directory,
     policy,
     offlineWorkspace: offline(),
-    offlineWorkerJournal: {
-      directory: journalDirectory,
-      ownerId: meta.owner as string,
-      configurationDigest: meta.configurationDigest as string,
-    },
+    offlineWorkerJournal: { directory: journalDirectory, ...identity },
     providerForCase: providerFor(() => controller, kind, implementation),
     ...extra,
   };
@@ -228,10 +217,8 @@ export async function fixture(
     try {
       if (!closed) await controller?.close();
       assert.equal(workerCalls, 0);
-      await assert.rejects(readFile(log), { code: 'ENOENT' });
+      assert.deepEqual(forbidden.calls, []);
     } finally {
-      FrozenBrowserValidator.prototype.validate = validate;
-      process.env.PATH = oldPath;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -240,7 +227,10 @@ export async function fixture(
     root,
     directory,
     journalDirectory,
+    // The worker journal the controller is bound to, opened through the validator interface.
+    journal: new WorkerJournal({ directory: journalDirectory, identity }),
     options,
+    engine,
     get controller() {
       return controller;
     },

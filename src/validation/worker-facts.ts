@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { digest, fail, uuid } from '../domain.ts';
-import { admitFrozenBrowserConsumedReport, frozenBrowserRequest } from '../frozen-browser.ts';
+import {
+  admitFrozenBrowserConsumedReport,
+  frozenBrowserRequest,
+} from '../containment/browser/index.ts';
 import type {
   FrozenBrowserAdmissionObservation,
   FrozenBrowserConsumedExpectation,
-} from '../frozen-browser.ts';
+} from '../containment/browser/index.ts';
 import { sha256 } from '../workspace.ts';
 import { hasFields } from './action-source.ts';
 import type {

@@ -1,6 +1,11 @@
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
+import { join } from 'node:path';
+import {
+  dockerTranscript,
+  injectDocker,
+  interceptEvery,
+} from './containment/support/docker-transcript.ts';
 import {
   offline,
   policy,
@@ -9,6 +14,8 @@ import {
 } from './controller-worker-association-fixture.ts';
 
 const [directory, binding, point] = process.argv.slice(2);
+// The parent's engine, rebuilt from the state file it shares beside the controller directory.
+injectDocker(dockerTranscript(join(directory, '..', 'transcript.json')));
 let identity: { id: string; actionId: string };
 const stop = () => {
   process.send?.(identity);
@@ -37,6 +44,11 @@ Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
   if (point === 'after-facts') stop();
   return result;
 });
-if (point === 'execution') Reflect.set(FrozenBrowserValidator.prototype, 'executeAdmitted', stop);
+// Execution's first Docker command: the run is admitted and nothing after admission is journaled yet.
+if (point === 'execution')
+  interceptEvery((request, next) => {
+    stop();
+    return next(request);
+  });
 setInterval(() => {}, 1000);
 await controller.command(investigate());

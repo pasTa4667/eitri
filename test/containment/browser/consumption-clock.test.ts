@@ -1,14 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
+import type { TestContext } from 'node:test';
+import type { WorkspaceStore } from '../../../src/workspace.ts';
+import type { DockerResult } from '../../../src/containment/browser/index.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
 
-const prototype = FrozenBrowserValidator.prototype;
 const signal = () => new AbortController().signal;
+
+// The current allowance drops once the run has read its frozen snapshot, so the execution
+// commands that follow are already bounded by the shortened allowance.
+function shrinkAfterFrozenRead(t: TestContext, workspace: WorkspaceStore, shrink: () => void) {
+  const read = workspace.readFrozen;
+  t.mock.method(workspace, 'readFrozen', async (...args: Parameters<typeof read>) => {
+    const files = await Reflect.apply(read, workspace, args);
+    shrink();
+    return files;
+  });
+}
 
 for (const point of ['staging', 'forward', 'after-observation'] as const)
   test(`consumption charges nonzero ${point} sampler latency without denying live authority`, async (t) => {
@@ -17,28 +27,17 @@ for (const point of ['staging', 'forward', 'after-observation'] as const)
     let worker = 8000000;
     let controller = 2000;
     let samples = 0;
-    let inClient = false;
+    // The deadline each signalled (execution) command carries to the engine.
     const clientEndpoints: number[] = [];
-    const originalClient = Reflect.get(prototype, 'client');
     Date.now = () => worker;
     t.after(() => {
       Date.now = originalNow;
-      Reflect.set(prototype, 'client', originalClient);
     });
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const timeout = globalThis.setTimeout;
-    t.mock.method(globalThis, 'setTimeout', (...args: Parameters<typeof setTimeout>) => {
-      if (inClient) clientEndpoints.push(worker + Number(args[1]));
-      return Reflect.apply(timeout, globalThis, args);
-    });
-    Reflect.set(prototype, 'client', function (this: FrozenBrowserValidator, ...args: unknown[]) {
-      inClient = args[2] !== undefined;
-      try {
-        return Reflect.apply(originalClient, this, args);
-      } finally {
-        inClient = false;
-      }
-    });
+    f.docker.intercept((request, next) => {
+      if (request.signal) clientEndpoints.push(request.deadline);
+      return next(request);
+    }, t);
     const advance = (ms: number) => {
       worker += ms;
       controller += ms;
@@ -159,51 +158,31 @@ for (const grow of [false, true])
     `shortened allowance bounds actual held clients and cancellation${grow ? ' despite later larger allowance' : ''}`,
     { timeout: 30000 },
     async (t) => {
-      const f = await consumptionFixture(t);
-      const script = join(f.root, 'bin', 'transcript.mjs');
-      await writeFile(
-        script,
-        (await readFile(script, 'utf8')).replace(
-          'plain(wire);',
-          'save(); setInterval(() => {}, 1000);',
-        ),
-      );
+      // The engine holds `start` open (the daemon never answers) until the client deadline or abort.
+      const f = await consumptionFixture(t, 'execution-hang');
       const originalNow = Date.now;
-      const originalClient = Reflect.get(prototype, 'client');
       let now = 1000;
       let remaining = 60000;
-      let inClient = false;
       const clientEndpoints: number[] = [];
       const held = deferred();
       Date.now = () => now;
       t.mock.timers.enable({ apis: ['setTimeout'] });
-      const timeout = globalThis.setTimeout;
-      t.mock.method(globalThis, 'setTimeout', (...args: Parameters<typeof setTimeout>) => {
-        if (inClient) clientEndpoints.push(now + Number(args[1]));
-        return Reflect.apply(timeout, globalThis, args);
-      });
-      Reflect.set(prototype, 'client', function (this: FrozenBrowserValidator, ...args: unknown[]) {
-        const words = args[0] as string[];
-        if (args[2]) {
-          if (words[0] === 'version') remaining = 200;
-          if (grow && words[0] === 'info') {
+      shrinkAfterFrozenRead(t, f.workspace, () => (remaining = 200));
+      f.docker.intercept((request, next) => {
+        if (request.signal) {
+          if (grow && request.args[0] === 'info') {
             now = 1050;
             t.mock.timers.tick(50);
             remaining = 60000;
           }
-          inClient = true;
+          clientEndpoints.push(request.deadline);
         }
-        try {
-          const result = Reflect.apply(originalClient, this, args);
-          if (words[0] === 'start') held.resolve();
-          return result;
-        } finally {
-          inClient = false;
-        }
-      });
+        const result = next(request);
+        if (request.args[0] === 'start') held.resolve();
+        return result;
+      }, t);
       t.after(() => {
         Date.now = originalNow;
-        Reflect.set(prototype, 'client', originalClient);
       });
       const pending = f.journal.consume(f.accepted, () => remaining, signal());
       const rejected = assert.rejects(pending);
@@ -271,45 +250,38 @@ for (const grow of [false, true])
     async (t) => {
       const f = await consumptionFixture(t);
       const originalNow = Date.now;
-      const originalClient = Reflect.get(prototype, 'client');
       const held = deferred();
       let now = 1000;
       let remaining = 60000;
       let aborted = false;
       Date.now = () => now;
       t.mock.timers.enable({ apis: ['setTimeout'] });
-      Reflect.set(
-        prototype,
-        'client',
-        async function (this: FrozenBrowserValidator, ...args: unknown[]) {
-          const words = args[0] as string[];
-          if (words[0] === 'version') remaining = 200;
-          if (grow && words[0] === 'info') {
-            now = 1050;
-            t.mock.timers.tick(50);
-            remaining = 60000;
-          }
-          const result = await Reflect.apply(originalClient, this, args);
-          if (words[0] === 'start') {
-            const signal = args[2] as AbortSignal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener(
-                'abort',
-                () => {
-                  aborted = true;
-                  resolve();
-                },
-                { once: true },
-              );
-              held.resolve();
-            });
-          }
-          return result;
-        },
-      );
+      shrinkAfterFrozenRead(t, f.workspace, () => (remaining = 200));
+      f.docker.intercept(async (request, next) => {
+        if (grow && request.args[0] === 'info') {
+          now = 1050;
+          t.mock.timers.tick(50);
+          remaining = 60000;
+        }
+        const result = await next(request);
+        if (request.args[0] === 'start') {
+          const signal = request.signal!;
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+            held.resolve();
+          });
+        }
+        return result;
+      }, t);
       t.after(() => {
         Date.now = originalNow;
-        Reflect.set(prototype, 'client', originalClient);
       });
       const pending = f.journal.consume(f.accepted, () => remaining, signal());
       const rejected = assert.rejects(pending);
@@ -344,39 +316,33 @@ for (const grow of [false, true])
 test('client setup exhausting H stops immediately instead of extending its timeout', async (t) => {
   const f = await consumptionFixture(t);
   const originalNow = Date.now;
-  const originalClient = Reflect.get(prototype, 'client');
   let now = 1000;
-  let inClient = false;
-  let reads = 0;
+  let shrunk = false;
   let observed: unknown = 'client-not-entered';
+  // Cancellation timers armed between the allowance shrinking and `version` reaching the engine.
   const endpoints: number[] = [];
-  Date.now = () => {
-    if (inClient && ++reads === 4) now = 1200;
-    return now;
-  };
+  Date.now = () => now;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const timeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (...args: Parameters<typeof setTimeout>) => {
-    if (inClient) endpoints.push(now + Number(args[1]));
+    if (shrunk) endpoints.push(now + Number(args[1]));
     return Reflect.apply(timeout, globalThis, args);
   });
   let remaining = 60000;
-  Reflect.set(prototype, 'client', function (this: FrozenBrowserValidator, ...args: unknown[]) {
-    if ((args[0] as string[])[0] !== 'version') return Reflect.apply(originalClient, this, args);
+  shrinkAfterFrozenRead(t, f.workspace, () => {
     remaining = 200;
-    inClient = true;
-    try {
-      return Promise.resolve(Reflect.apply(originalClient, this, args)).then((result) => {
-        observed = result;
-        return result;
-      });
-    } finally {
-      inClient = false;
-    }
+    shrunk = true;
   });
+  // The allowance runs out while the client is being set up: `version` reaches the engine at H.
+  f.docker.intercept(async (request, next) => {
+    if (request.args[0] !== 'version') return next(request);
+    shrunk = false;
+    now = 1200;
+    observed = await next(request);
+    return observed as DockerResult;
+  }, t);
   t.after(() => {
     Date.now = originalNow;
-    Reflect.set(prototype, 'client', originalClient);
   });
   await assert.rejects(f.journal.consume(f.accepted, () => remaining, signal()));
   assert.deepEqual(observed, { kind: 'lost', code: 'client-timeout' });

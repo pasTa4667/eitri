@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { openRunningController } from './helpers/running-controller.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
+import { frozenBrowserRequest } from '../src/containment/browser/index.ts';
 import { digest } from '../src/domain.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
@@ -299,12 +299,8 @@ test('new bindings require independent verified ownership before persistence or 
       undefined,
     );
     db.close();
-    const journal = await FrozenBrowserValidator.open({
-      directory: f.journalDirectory,
-      workspace: forbiddenWorkspace,
-      mode: 'journal-only',
-    });
-    await journal.close();
+    // The rejected startup released the journal.
+    await f.journal.inventory();
   }
   await assert.rejects(
     openRunningController({
@@ -391,11 +387,7 @@ test('inspection reports missing, corrupt, busy and foreign journals as errors a
   const initial = await f.controller.inspectWorkerAssociation(id, action);
   if (initial.state !== 'absent') return assert.fail('missing intent');
   const before = await f.controller.snapshot({ selected: id });
-  const busy = await FrozenBrowserValidator.open({
-    directory: f.journalDirectory,
-    workspace: forbiddenWorkspace,
-    mode: 'journal-only',
-  });
+  const busy = await f.journal.consumer({ workspace: forbiddenWorkspace });
   await assert.rejects(f.controller.inspectWorkerAssociation(id, action), /validator-already-open/);
   await busy.close();
   const saved = join(f.root, 'saved');

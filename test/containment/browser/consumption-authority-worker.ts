@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { consumptionFixture } from './frozen-browser-consumption-fixture.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
+import { consumptionFixture } from '../support/consumption-fixture.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
 
 const [kind] = process.argv.slice(2);
 test(`rejecting ${kind} sampler never leaks an unhandled rejection`, async (t) => {

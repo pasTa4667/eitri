@@ -7,30 +7,40 @@ import { once } from 'node:events';
 import { mkdir, readdir, readFile, rename, chmod, writeFile, rm, lstat } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
 import {
-  FrozenBrowserValidator,
-  admitFrozenBrowserReport,
   admitFrozenBrowserConsumedReport,
-} from '../src/frozen-browser.ts';
+  admitFrozenBrowserReport,
+} from '../../../src/containment/browser/index.ts';
 import type {
-  FrozenBrowserConsumedRunKey,
   FrozenBrowserConsumedExpectation,
+  FrozenBrowserConsumedRunKey,
   FrozenBrowserJournalIdentity,
   HistoricalWorkerSelection,
-} from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
-import { digest } from '../src/domain.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture } from './frozen-browser-consumption-fixture.ts';
+} from '../../../src/containment/browser/types.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { digest } from '../../../src/domain.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture } from '../support/consumption-fixture.ts';
 import {
   cleanupFixture,
   consumedRecord,
   otherAcceptance,
   selector,
   writeRows,
-} from './frozen-browser-cleanup-fixture.ts';
+} from '../support/cleanup-fixture.ts';
+import { interceptEvery } from '../support/docker-transcript.ts';
+import {
+  openAcceptance,
+  openConsumption,
+  openDirect,
+  openInventory,
+  readConsumedReport,
+  readHistoricalSelection,
+  reconcileConsumed,
+} from '../../../src/containment/browser/worker-journal.ts';
 
-const read = FrozenBrowserValidator.readConsumedReport;
+const read = readConsumedReport;
 const png = {
   mime: 'image/png',
   size: 68,
@@ -56,7 +66,11 @@ async function files(directory: string) {
 }
 
 function forbidEffects(t: test.TestContext) {
-  for (const method of ['client', 'save', 'saveNow', 'finalize']) {
+  interceptEvery(() => {
+    throw Error('historical-read-called-client');
+  }, t);
+  // Journal writes and cleanup have no public seam; the internal validator is forbidden directly.
+  for (const method of ['save', 'saveNow', 'finalize']) {
     t.mock.method(FrozenBrowserValidator.prototype, method as never, () => {
       throw Error(`historical-read-called-${method}`);
     });
@@ -319,7 +333,7 @@ test('readConsumedReport requires independent identity and exact nested consumed
       /worker-journal-identity-(required|mismatch)/,
     );
     await assert.rejects(
-      FrozenBrowserValidator.readHistoricalSelection({
+      readHistoricalSelection({
         ...options,
         expectedIdentity: expectedIdentity!,
         action: f.request.action,
@@ -469,8 +483,7 @@ test('readConsumedReport validates committed evidence and unrelated rows before 
     const before = await files(f.directory);
     for (const reading of [
       () => read(options),
-      () =>
-        FrozenBrowserValidator.readHistoricalSelection({ ...options, action: f.request.action }),
+      () => readHistoricalSelection({ ...options, action: f.request.action }),
     ])
       await assert.rejects(
         reading(),
@@ -548,7 +561,7 @@ for (const hot of [false, true])
     });
     await assert.rejects(read(f.cleanupOptions), /validator-rollback-sidecar/);
     await assert.rejects(
-      FrozenBrowserValidator.readHistoricalSelection({
+      readHistoricalSelection({
         ...f.cleanupOptions,
         action: f.request.action,
       }),
@@ -586,18 +599,15 @@ test('readConsumedReport holds exclusive ownership until private closure and rel
   for (const mode of ['consumption-only', 'acceptance-only', 'journal-only', undefined] as const)
     await assert.rejects(
       mode === undefined
-        ? FrozenBrowserValidator.open({ directory: f.directory, workspace: f.workspace })
+        ? openDirect({ directory: f.directory, workspace: f.workspace })
         : mode === 'consumption-only'
-          ? FrozenBrowserValidator.open({ ...f.options, mode })
+          ? openConsumption({ ...f.options })
           : mode === 'acceptance-only'
-            ? FrozenBrowserValidator.open({ ...f.options, mode })
-            : FrozenBrowserValidator.open({ ...f.options, mode }),
+            ? openAcceptance({ ...f.options })
+            : openInventory({ ...f.options }),
       /validator-already-open/,
     );
-  await assert.rejects(
-    FrozenBrowserValidator.reconcileConsumed(f.cleanupOptions),
-    /validator-already-open/,
-  );
+  await assert.rejects(reconcileConsumed(f.cleanupOptions), /validator-already-open/);
   assert.deepEqual(await running, pendingObservation(f.cleanupOptions.consumedRun));
   const writer = await f.open();
   await assert.rejects(read(f.cleanupOptions), /validator-already-open/);
@@ -732,7 +742,7 @@ for (const kind of [
       expectedIdentity: { ...f.options.expectedIdentity },
       action: { ...f.request.action },
     };
-    const reading = FrozenBrowserValidator.readHistoricalSelection(options);
+    const reading = readHistoricalSelection(options);
     options.directory = join(f.root, 'missing');
     options.expectedIdentity.ownerId = randomUUID();
     options.expectedIdentity.configurationDigest = sha256('f'.repeat(64));
@@ -786,7 +796,7 @@ for (const kind of [
     t.mock.restoreAll();
     mutate(result);
     assert.deepEqual(
-      await FrozenBrowserValidator.readHistoricalSelection({
+      await readHistoricalSelection({
         directory: f.directory,
         expectedIdentity: f.options.expectedIdentity,
         action: f.request.action,
@@ -832,7 +842,7 @@ for (const kind of ['absent', 'legacy-execution', 'accepted-unconsumed', 'consum
       return Reflect.apply(close, this, []);
     });
     await assert.rejects(
-      FrozenBrowserValidator.readHistoricalSelection({
+      readHistoricalSelection({
         directory: f.directory,
         expectedIdentity: f.options.expectedIdentity,
         action: f.request.action,
@@ -843,7 +853,7 @@ for (const kind of ['absent', 'legacy-execution', 'accepted-unconsumed', 'consum
     await rm(join(f.directory, 'journal.sqlite-journal'));
     assert.equal(
       (
-        await FrozenBrowserValidator.readHistoricalSelection({
+        await readHistoricalSelection({
           directory: f.directory,
           expectedIdentity: f.options.expectedIdentity,
           action: f.request.action,
@@ -887,12 +897,12 @@ test('readHistoricalSelection validates action and identity before acquisition w
     }),
   ])
     await assert.rejects(
-      FrozenBrowserValidator.readHistoricalSelection({ ...options, action }),
+      readHistoricalSelection({ ...options, action }),
       /invalid-workspace-id|invalid-frozen-browser-(id|number|fields|object|admission)/,
     );
   assert.equal(accessed, 0);
   t.mock.restoreAll();
-  assert.deepEqual(await FrozenBrowserValidator.readHistoricalSelection(options), {
+  assert.deepEqual(await readHistoricalSelection(options), {
     kind: 'consumed',
     acceptance: f.accepted,
     history: pendingObservation(f.cleanupOptions.consumedRun),

@@ -2,14 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserAdmissionObservation,
-  FrozenBrowserAdmissionObserver,
   FrozenBrowserConsumption,
-  FrozenBrowserConsumptionJournal,
-} from '../src/frozen-browser.ts';
+} from '../src/containment/browser/index.ts';
 import type { OfflineActionWorkspace, WorkerExecutionFactsObservation } from '../src/controller.ts';
 import { digest } from '../src/domain.ts';
 import { consumptionController } from './controller-worker-consumption-fixture.ts';
@@ -45,8 +43,15 @@ test('inspectWorkerExecutionFacts reads detached controller data without journal
   assert.deepEqual(read(), { state: 'unavailable', reason: 'not-retained-by-controller' });
   const facts = retainedFacts(source.workerIntent.requestDigest);
   updateSource(f.directory, { ...source, workerExecutionFacts: facts });
-  for (const method of ['open', 'readHistoricalSelection', 'readConsumedReport'] as const)
-    t.mock.method(FrozenBrowserValidator, method, () => {
+  for (const method of [
+    'inventory',
+    'accept',
+    'consumer',
+    'consumedReport',
+    'selection',
+    'reconcile',
+  ] as const)
+    t.mock.method(WorkerJournal.prototype, method, () => {
       throw Error('unexpected-journal-access');
     });
   const expected = {
@@ -153,22 +158,20 @@ function scriptedConsumption(
   t: test.TestContext,
   consume: (accepted: FrozenBrowserAcceptance) => Promise<FrozenBrowserConsumption>,
 ) {
-  const open = FrozenBrowserValidator.open;
+  const consumer = WorkerJournal.prototype.consumer;
   const state = { consumes: 0, closes: 0 };
   t.mock.method(
-    FrozenBrowserValidator,
-    'open',
-    async (options: Parameters<typeof open>[0] & { mode?: string }) => {
-      const journal = await Reflect.apply(open, FrozenBrowserValidator, [options]);
-      if (options.mode !== 'consumption-only') return journal;
-      const held = journal as unknown as FrozenBrowserConsumptionJournal;
+    WorkerJournal.prototype,
+    'consumer',
+    async function (this: WorkerJournal, ...args: Parameters<typeof consumer>) {
+      const held = await Reflect.apply(consumer, this, args);
       return Object.freeze({
         ...held,
         consume: async (
           accepted: FrozenBrowserAcceptance,
           _sample: unknown,
           _signal: unknown,
-          observeAdmission: FrozenBrowserAdmissionObserver,
+          observeAdmission: (observation: FrozenBrowserAdmissionObservation) => undefined,
         ) => {
           state.consumes++;
           const original = structuredClone(accepted);

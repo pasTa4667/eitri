@@ -7,11 +7,17 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import { digest } from '../src/domain.ts';
-import { sha256 } from '../src/workspace.ts';
-import { acceptanceFixture } from './frozen-browser-acceptance-fixture.ts';
-import { journalRows, seedRun } from './controller-worker-association-fixture.ts';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
+import { frozenBrowserRequest } from '../../../src/containment/browser/index.ts';
+import { digest } from '../../../src/domain.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { acceptanceFixture } from '../support/acceptance-fixture.ts';
+import { journalRows, seedRun } from '../../controller-worker-association-fixture.ts';
+import {
+  openAcceptance,
+  openDirect,
+  openInventory,
+} from '../../../src/containment/browser/worker-journal.ts';
 
 const authority = (): true => true;
 
@@ -61,13 +67,13 @@ test('acceptance retries detach requests and preserve identity, timestamps and e
       mode === 'acceptance-only'
         ? await f.open()
         : mode === 'journal-only'
-          ? await FrozenBrowserValidator.open({ ...f.options, mode })
-          : await FrozenBrowserValidator.open({
+          ? await openInventory({ ...f.options })
+          : await openDirect({
               directory: f.directory,
               workspace: f.options.workspace,
             });
     if (mode !== undefined) assert.deepEqual(await Reflect.get(handle, 'inventory')(), inventory);
-    if (mode === undefined && 'validate' in handle)
+    if (mode === undefined && handle instanceof FrozenBrowserValidator)
       await assert.rejects(
         handle.validate(f.request, new AbortController().signal),
         /validator-acceptance-not-executable/,
@@ -113,9 +119,7 @@ for (const guardKind of ['async', 'promise'] as const)
       const child = spawnSync(
         process.execPath,
         [
-          fileURLToPath(
-            new URL('./frozen-browser-acceptance-authority-worker.ts', import.meta.url),
-          ),
+          fileURLToPath(new URL('./acceptance-authority-worker.ts', import.meta.url)),
           guardKind,
           keyState,
         ],
@@ -194,8 +198,7 @@ test('metadata capacity is 256 independent of execution quota and exact retries 
 test('acceptance mode and identity snapshot before awaits, refuse provisioning and precede pending recovery writes', async (t) => {
   const f = await acceptanceFixture(t);
   const options = { ...f.options, expectedIdentity: { ...f.options.expectedIdentity } };
-  const opening = FrozenBrowserValidator.open(options);
-  Reflect.set(options, 'mode', undefined);
+  const opening = openAcceptance(options);
   options.expectedIdentity.ownerId = randomUUID();
   options.directory = '/missing';
   const handle = await opening;
@@ -206,7 +209,7 @@ test('acceptance mode and identity snapshot before awaits, refuse provisioning a
   const before = journalRows(f.directory);
   for (const change of [{ ownerId: randomUUID() }, { configurationDigest: sha256('f'.repeat(64)) }])
     await assert.rejects(
-      FrozenBrowserValidator.open({
+      openAcceptance({
         ...f.options,
         expectedIdentity: { ...f.options.expectedIdentity, ...change },
       }),
@@ -216,14 +219,10 @@ test('acceptance mode and identity snapshot before awaits, refuse provisioning a
   const empty = join(f.root, 'empty');
   await mkdir(empty, { mode: 0o700 });
   await assert.rejects(
-    FrozenBrowserValidator.open({ ...f.options, directory: empty }),
+    openAcceptance({ ...f.options, directory: empty }),
     /unowned-validator-directory/,
   );
   assert.deepEqual(await readdir(empty), []);
-  await assert.rejects(
-    FrozenBrowserValidator.open({ ...f.options, mode: 'other' as 'acceptance-only' }),
-    /invalid-validator-mode/,
-  );
 });
 
 test('persistence failures fail closed even when COMMIT succeeded, and close shares completion and drains accepted operations', async (t) => {
@@ -343,7 +342,7 @@ for (const point of ['before', 'after'] as const)
       );
       const before = journalRows(f.directory);
       const child = fork(
-        new URL('./frozen-browser-acceptance-crash-worker.ts', import.meta.url),
+        new URL('./acceptance-crash-worker.ts', import.meta.url),
         [f.directory, JSON.stringify(f.options.expectedIdentity), JSON.stringify(f.request), point],
         { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] },
       );

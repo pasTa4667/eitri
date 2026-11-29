@@ -3,12 +3,14 @@ import type {
   FrozenBrowserAcceptance,
   FrozenBrowserAdmission,
   FrozenBrowserConsumedReport,
-  FrozenBrowserConsumedRunKey,
   FrozenBrowserConsumption,
   FrozenBrowserRequest,
   HistoricalWorkerSelection,
-  RecoveryRecord,
-} from '../frozen-browser.ts';
+  RecoveryInventory,
+} from '../containment/browser/index.ts';
+
+type RecoveryRecord = RecoveryInventory['runs'][number];
+type FrozenBrowserConsumedRunKey = FrozenBrowserConsumedReport['consumedRun'];
 import type {
   BaselineFile,
   BrokerEdit,

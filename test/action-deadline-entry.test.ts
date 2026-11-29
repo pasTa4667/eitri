@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
-import type { FrozenBrowserAcceptance } from '../src/frozen-browser.ts';
+import type { FrozenBrowserAcceptance } from '../src/containment/browser/index.ts';
 import { fixture, sources, receipt } from './controller-worker-association-fixture.ts';
 
 for (const point of [

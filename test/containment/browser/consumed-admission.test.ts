@@ -1,19 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
 import {
   admitFrozenBrowserConsumedReport,
   admitFrozenBrowserReport,
   frozenBrowserRequest,
-  FrozenBrowserValidator,
-} from '../src/frozen-browser.ts';
+} from '../../../src/containment/browser/index.ts';
 import type {
   FrozenBrowserConsumedExpectation,
-  FrozenBrowserOutcome,
   FrozenBrowserExpectation,
-} from '../src/frozen-browser.ts';
-import { ControlError, digest } from '../src/domain.ts';
-import { checksum } from '../src/artifacts.ts';
-import { sha256 } from '../src/workspace.ts';
+  FrozenBrowserOutcome,
+} from '../../../src/containment/browser/types.ts';
+import { ControlError, digest } from '../../../src/domain.ts';
+import { checksum } from '../../../src/artifacts.ts';
+import { sha256 } from '../../../src/workspace.ts';
 
 const caseId = '11111111-1111-1111-1111-111111111111';
 const actionId = '22222222-2222-2222-2222-222222222222';
@@ -818,6 +818,7 @@ test('admitFrozenBrowserConsumedReport detaches blocked reports including diagno
 test('admitFrozenBrowserConsumedReport performs no validator or wall-clock work', (t) => {
   const f = fixture();
   const calls: string[] = [];
+  // Admission is pure: every internal validator method (no public seam lists them) must stay unused.
   for (const target of [FrozenBrowserValidator, FrozenBrowserValidator.prototype])
     for (const method of Object.getOwnPropertyNames(target)) {
       if (['constructor', 'length', 'name', 'prototype'].includes(method)) continue;

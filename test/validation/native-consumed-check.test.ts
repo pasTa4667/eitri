@@ -13,8 +13,8 @@ import type { RuntimeHost } from '../../src/native.ts';
 import { ArtifactStore, checksum } from '../../src/artifacts.ts';
 import { digest, fail } from '../../src/domain.ts';
 import type { Action, Artifact, Case, Check, CheckResult } from '../../src/domain.ts';
-import { frozenBrowserRequest } from '../../src/frozen-browser.ts';
-import type { FrozenBrowserOutcome } from '../../src/frozen-browser.ts';
+import { frozenBrowserRequest } from '../../src/containment/browser/index.ts';
+import type { FrozenBrowserReport } from '../../src/containment/browser/index.ts';
 import { executionLimits, executionSize } from '../../src/validation/browser-check.ts';
 import type {
   ConsumedCheckAuthority,
@@ -87,7 +87,7 @@ function claims(action: Action, role: 'baseline' | 'candidate' = 'candidate', li
     report: {
       runId: facts.consumedRun.runId,
       request: structuredClone(request),
-      outcome: { kind } as FrozenBrowserOutcome,
+      outcome: { kind } as FrozenBrowserReport['outcome'],
       cleanup: { kind: 'owned-removed', cache: 'retained' },
       evidence: {
         provenance: {

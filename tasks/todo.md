@@ -331,19 +331,20 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - `FrozenBrowserValidator.open` and its static readers accept an optional trusted `docker` client, following the `reconcileGeneratedStageDocker` `client` precedent. If none is given, the CLI adapter is used.
 
 **Acceptance criteria:**
-- [ ] The CLI adapter has its own tests:
+- [x] The CLI adapter has its own tests:
   - `--context orbstack` prefix;
   - env limited to `PATH`/`HOME`;
   - deadline → `client-timeout`;
   - abort → `client-aborted`;
   - stdout/stderr overflow → `client-overflow`;
   - spawn error → `client-error`.
-- [ ] The architecture test asserts that `src/validation/` never passes a `docker` client.
-- [ ] Existing frozen-browser suites pass unmodified, still through the `PATH` fake.
+- [x] The architecture test asserts that `src/validation/` never passes a `docker` client.
+- [x] Existing frozen-browser suites pass unmodified, still through the `PATH` fake.
 
 **Verification:**
-- [ ] Focused: `node --test test/containment/browser/docker-cli.test.ts test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/containment/browser/docker-cli.test.ts test/frozen-browser*.test.ts`
+- [x] `npm run verify` is green.
+- Done: the static readers `readConsumedReport` and `readHistoricalSelection` never reach Docker, so only `open` and `reconcileConsumed` take the client. The validator keeps a private `client` wrapper (forward-guard deadline narrowing) so the existing `Reflect` patches still work until C1b.
 
 **Dependencies:** Checkpoint B (or T0 if run in parallel)
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/docker-cli.ts` (new), `test/containment/browser/docker-cli.test.ts` (new), `test/architecture.test.ts`
@@ -358,12 +359,13 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - Crash-worker children build the adapter themselves.
 
 **Acceptance criteria:**
-- [ ] `grep -rn "process.env.PATH =" test` matches only CLI-adapter tests, and no test Reflect-patches `client`.
-- [ ] Transcript modes (`build-hang`, `bad-env`, `cleanup-fail`, …) behave identically, so the same tests pass with the same assertions.
+- [x] `grep -rn "process.env.PATH =" test` matches only CLI-adapter tests, and no test Reflect-patches `client`. (In fact no default test assigns `PATH`: the CLI adapter tests pass their fake executable explicitly.)
+- [x] Transcript modes (`build-hang`, `bad-env`, `cleanup-fail`, …) behave identically, so the same tests pass with the same assertions. Exceptions, each with a `docs/testing.md` row: two sentinel-argv assertions lose the `--context orbstack` prefix (now asserted by the CLI adapter test), and the clock tests observe command deadlines instead of the CLI's own timers.
 
 **Verification:**
-- [ ] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
-- [ ] `npm run verify` is green, and `npm test` wall time is recorded (expected to drop).
+- [x] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
+- [x] `npm run verify` is green, and `npm test` wall time is recorded (expected to drop): 297 s against 495 s at the Checkpoint B baseline run, under the known-flake exception (`pi-native-repair-diagnostics` cancelled once under load; 9/9 alone).
+- Done: `useDocker`/`injectDocker` give validators opened without a client (Controller's Validation module) the in-process engine by default. Crash-worker children rebuild the engine from the shared state file. Runs were made with a sentinel `docker` first on `PATH` that logs any real CLI call; it logged none.
 
 **Dependencies:** C1a
 **Files:** `test/containment/support/docker-transcript.ts` (new), `test/frozen-browser.test.ts`, `test/frozen-browser-consumption-fixture.ts`, `test/controller-worker-association-fixture.ts`, `test/worker-admission-fixture.ts`, `test/controller-worker-consumption-fixture.ts`, `test/frozen-browser-acceptance-fixture.ts`
@@ -376,13 +378,14 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - Add table-driven tests that feed frames and inspection JSON in and assert outcomes and failure codes. Reuse the transcript's frame builder.
 
 **Acceptance criteria:**
-- [ ] The observation module has no I/O imports (`fs`, `child_process`, `sqlite`).
-- [ ] New pure tests cover the main failure modes: nonce mismatch, trailing/duplicate frames, overflow, bad PNG/MIME, census overflow, forged console end, unknown namespace, and the scenario outcomes `baseline-reproduced` and `candidate-passed`.
-- [ ] `frozen-browser.ts` shrinks by roughly 500 lines, and existing suites pass unmodified.
+- [x] The observation module has no I/O imports (`fs`, `child_process`, `sqlite`). It imports `checksum`/`validateOutput` from `artifacts.ts`, whose other exports do file I/O; the observation code itself does none.
+- [x] New pure tests cover the main failure modes: nonce mismatch, trailing/duplicate frames, overflow, bad PNG/MIME, census overflow, forged console end, unknown namespace, and the scenario outcomes `baseline-reproduced` and `candidate-passed`.
+- [x] `frozen-browser.ts` shrinks by roughly 500 lines, and existing suites pass unmodified (3,660 → 3,100).
 
 **Verification:**
-- [ ] Focused: `node --test test/containment/browser/observation.test.ts test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/containment/browser/observation.test.ts test/frozen-browser*.test.ts`
+- [x] `npm run verify` is green (2,606 tests, all pass).
+- Done: the shared bounded JSON parsers moved to `values.ts` and the run limits and pinned base image to `limits.ts` (both used by the validator and the journal as well). `observation.ts` re-exports `applicationVariant`, so the application scenario policy import moved there and the `src/` → `scripts/`/`prototypes/` allowlist stays the same size. `src/frozen-browser.ts` imports these internals through a transitional exception in the architecture test, removed in C5a when the file moves into the folder. The transcript's frame builder is exported as `workerWire` for the pure tests.
 
 **Dependencies:** C1b
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/observation.ts` (new), `src/containment/browser/tar.ts` (new), `test/containment/browser/observation.test.ts` (new)
@@ -397,13 +400,14 @@ It uses the case-store port from B1. The Validation module's authority port is n
 - `save`/`saveNow`.
 
 **Acceptance criteria:**
-- [ ] The on-disk journal is byte-compatible, as shown by the reopen, crash-worker and cleanup-reconciliation suites passing unmodified.
-- [ ] Private-file guard semantics are unchanged (mtime, ctime, nlink and named inode checks all retained, per ADR-0006).
-- [ ] What remains in `frozen-browser.ts` is the lifecycle: open/validate/accept/consume/execute/finalize/close.
+- [x] The on-disk journal is byte-compatible, as shown by the reopen, crash-worker and cleanup-reconciliation suites passing unmodified.
+- [x] Private-file guard semantics are unchanged (mtime, ctime, nlink and named inode checks all retained, per ADR-0006).
+- [x] What remains in `frozen-browser.ts` is the lifecycle: open/validate/accept/consume/execute/finalize/close. Also still there: the public types, report admission (`admitFrozenBrowserReport`, `admitFrozenBrowserConsumedReport`, `admissionSnapshot`) and the container inspection checks (`applied`, `labels`); 2,058 lines, so C4 must place these to reach ≤ ~1,200.
 
 **Verification:**
-- [ ] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
-- [ ] `npm run verify` is green.
+- [x] Focused: `node --test test/frozen-browser*.test.ts test/controller-worker-*.test.ts`
+- [x] `npm run verify` is green (2,606 tests, all pass; no test changed).
+- Done: `openJournal` returns the validated parts (or the historical handle) and the validator constructs itself from them; `writeJournal` is the meta/run write transaction. The private `acquireJournal`, `guard`, `save` and `saveNow` stay on the class as thin wrappers because tests patch them (C5b). The reviewed configuration (limits, pinned images, entrypoint, labels, seccomp policies and engines) moved to `configuration.ts`, which re-exports the chromium policy helper so the `src/` → `prototypes/`/`scripts/` allowlist keeps its size; asset and policy paths are now relative to `src/containment/browser/`. Moved code is unchanged apart from those paths, `export` and formatting (checked by a whitespace-normalised comparison).
 
 **Dependencies:** C2
 **Files:** `src/frozen-browser.ts`, `src/containment/browser/journal.ts` (new)
@@ -420,11 +424,11 @@ It uses the case-store port from B1. The Validation module's authority port is n
 After A, the callers are the Validation module, `prototypes/pi-native-check.mjs` and tests. Decide which capabilities callers need (inventory, accept, consume, history read, cleanup reconciliation), how ownership and exclusivity are expressed without string modes, and plan.md open question 5.
 
 **Acceptance criteria:**
-- [ ] You approve the interface, recorded as ADR-0009. The target is ≤ ~10 exported types.
-- [ ] There is a migration map from each old entry point to its new one.
+- [x] You approve the interface, recorded as ADR-0009. The target is ≤ ~10 exported types (ADR-0009 settles on twelve, plus the Docker client types).
+- [x] There is a migration map from each old entry point to its new one.
 
 **Verification:**
-- [ ] Reviewed by you. No code changes.
+- [x] No code changes. Accepted on the operator's instruction to continue through Checkpoint C, with the recommended answer to open question 1 (keep `reconcile`); reviewed with the rest of Phase C.
 
 **Dependencies:** C3, A5b
 **Files:** `docs/adr/0009-contained-browser-validator.md`
@@ -438,12 +442,13 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - Old entry points stay temporarily as thin wrappers in `index.ts` so the tests keep compiling.
 
 **Acceptance criteria:**
-- [ ] No `src/` file imports validator internals. The architecture test's single-entry rule is active for `src/containment/browser/`.
-- [ ] `src/` uses no mode strings (`'journal-only'` etc.).
+- [x] No `src/` file imports validator internals. The architecture test's single-entry rule is active for `src/containment/browser/` (transitional exception removed).
+- [x] `src/` uses no mode strings (`'journal-only'` etc.); a new architecture test also forbids them, `FrozenBrowserValidator` and the old path in `src/`, `prototypes/` and `scripts/`.
 
 **Verification:**
-- [ ] Focused: `node --test test/validation/*.test.ts test/controller-worker-*.test.ts test/pi-native-check.test.mjs test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green. `npm run check` passes.
+- [x] Focused: `node --test test/validation/*.test.ts test/controller-worker-*.test.ts test/pi-native-check.test.mjs test/frozen-browser*.test.ts` (plus `test/containment/**`, architecture, check-dispatch, consumed-report handoff: 1,115 pass).
+- [x] `npm run verify` is green: 2,612 tests, all pass (2,606 + 5 interface tests in `test/containment/browser/index.test.ts` + 1 architecture test). `npm run check` passes.
+- Done: the new entry points are facades that call the old statics at call time (ADR-0009), because controller-level tests patch those statics to observe Validation's journal access; C5b moves the logic. The old names stay exported from a marked transitional block in `index.ts`, reached by tests through a one-line `src/frozen-browser.ts` shim. C5a also moved the public types to `types.ts`, report admission to `report.ts` and the container inspection checks (`inspectApplied`, `labels`) to `observation.ts`: `validator.ts` is 1,465 lines. Non-executing roles open without a workspace. Fixed the transcript's `commands` counter, which `Object.assign` had frozen at 0.
 
 **Dependencies:** C4
 **Files:** `src/containment/browser/validator.ts` (moved), `src/containment/browser/index.ts` (new), `src/validation/worker-journal.ts`, `src/validation/dispatch.ts`, `src/validation/evidence.ts`, `prototypes/pi-native-check.mjs`
@@ -458,23 +463,25 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - Delete the temporary wrappers.
 
 **Acceptance criteria:**
-- [ ] The old overloads and static readers no longer exist, and the exported type count meets the ADR-0009 target.
-- [ ] Every removed assertion has a removal-table row.
+- [x] The old overloads and static readers no longer exist, and the exported type count meets the ADR-0009 target: `index.ts` exports twelve validator types (eleven from `types.ts` plus `WorkerConsumer`) besides the three Docker client types, against 27 before.
+- [x] Every removed assertion has a removal-table row (`docs/testing.md`, "tests at the ADR-0009 interface").
 
 **Verification:**
-- [ ] `node --test test/containment/**/*.test.ts` passes.
-- [ ] `npm run verify` is green.
+- [x] `node --test test/containment/**/*.test.ts` passes.
+- [x] `npm run verify` is green: 2,597 tests (2,612 − 15 for the malformed-mode test, whose 14 cases tested the removed `mode` parameter).
+- Done: split into a `test:` commit (move the validator tests to `test/containment/`, retarget controller-level patches to `WorkerJournal`) and a `refactor:` commit (logic behind the interface, old entry points, transitional block and shim deleted). Containment tests use the internal role openers (`openInventory`, `openAcceptance`, `openConsumption`, `openDirect`) and readers behind the interface. `DirectValidator.open` also takes an optional `identity` pin, used by the profile-name probe. Private journal-step patches (`guard`, `save`, `saveNow`, `finalize`, `close`, `executeAdmitted`) are kept with justifying comments; no public seam or Docker command reaches them. `validator.ts` is 1,244 lines.
 
 **Dependencies:** C5a
 **Files:** `test/frozen-browser*.test.ts` (moved, 11 files and their fixtures), `src/containment/browser/index.ts`, `docs/testing.md`
 **Scope:** M–L. If it runs past one session, split it by file family.
 
 ### ◆ Checkpoint C: Contained browser validator complete
-- [ ] `npm run verify:all` is green, with the count explained.
-- [ ] Docker integration (operator-run): `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test` against `test/integration/frozen-browser.test.ts`, `test/integration/controller-consumed-report-handoff.test.ts`, `test/integration/pi-native-check.test.mjs` and `test/integration/pi-native-repair.test.mjs`. Optionally also `controller-profile-name-handoff` and `controller-application-check`, with their fixture-directory env vars.
-- [ ] No `process.env.PATH =` outside CLI-adapter tests, and no unjustified `FrozenBrowserValidator` prototype patches.
-- [ ] `validator.ts` is ≤ ~1,200 lines.
-- [ ] `docs/work-log.md` entry. Merge after your review.
+- [x] `npm run verify:all` is green, with the count explained: 2,597 Node tests and 36 Rust tests at `39ff5d5`; 2,598 after the review fix (`npm run verify`). See `docs/work-log.md`.
+- [x] Docker integration (OrbStack), `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1` against `test/integration/frozen-browser.test.ts`, `test/integration/controller-consumed-report-handoff.test.ts`, `test/integration/pi-native-check.test.mjs` and `test/integration/pi-native-repair.test.mjs`: **35/35 pass**, no skips. The optional `controller-profile-name-handoff` and `controller-application-check` runs (fixture-directory env vars) were not run.
+- [x] No `process.env.PATH =` in any test, and the remaining validator prototype patches (in `test/containment/` only) are each justified in a comment.
+- [ ] `validator.ts` is ≤ ~1,200 lines: it is **1,244** (review finding I2: accept, or extract the build-context assembly as a follow-up).
+- [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-c/`.
+- [ ] Operator review: ADR-0009 (accepted on instruction to continue, not by explicit sign-off), finding I2, then merge after Checkpoints A and B.
 
 ---
 

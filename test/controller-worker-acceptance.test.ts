@@ -8,8 +8,7 @@ import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptanceJournal } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import {
   fixture,
   gate,
@@ -187,20 +186,17 @@ for (const revoke of [
       release.resolve();
       finish.resolve();
     });
-    const original = FrozenBrowserValidator.open;
-    FrozenBrowserValidator.open = (async (
-      options: Parameters<typeof original>[0] & { mode?: string },
-    ) => {
-      const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-      if (options.mode === 'acceptance-only') {
+    // Holds acceptance once Validation's own pre-check passed; the journal's post-open check runs on release.
+    const original = WorkerJournal.prototype.accept;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'accept',
+      async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
         opened.resolve();
         await release.promise;
-      }
-      return journal;
-    }) as typeof original;
-    t.after(() => {
-      FrozenBrowserValidator.open = original;
-    });
+        return Reflect.apply(original, this, args);
+      },
+    );
     let now = 1000;
     let pending!: Promise<unknown>;
     let scope!: OfflineActionWorkspace;
@@ -300,20 +296,16 @@ test(
     const entered = gate();
     const release = gate();
     t.after(() => release.resolve());
-    const original = FrozenBrowserValidator.open;
-    FrozenBrowserValidator.open = (async (
-      options: Parameters<typeof original>[0] & { mode?: string },
-    ) => {
-      const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-      if (options.mode === 'acceptance-only') {
+    const original = WorkerJournal.prototype.accept;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'accept',
+      async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
         entered.resolve();
         await release.promise;
-      }
-      return journal;
-    }) as typeof original;
-    t.after(() => {
-      FrozenBrowserValidator.open = original;
-    });
+        return Reflect.apply(original, this, args);
+      },
+    );
     let pending!: Promise<unknown>;
     let signal!: AbortSignal;
     let scope!: OfflineActionWorkspace;
@@ -375,43 +367,29 @@ test('the final synchronous guard denies revocation after candidate preparation 
   assert.equal(denied, true);
   assert.deepEqual(journalRows(f.journalDirectory).runs, []);
   assert.equal(journalRows(f.journalDirectory).meta.version, 1);
-  const journal = await FrozenBrowserValidator.open({
-    directory: f.journalDirectory,
-    workspace: {} as never,
-    mode: 'journal-only',
-  });
-  assert.equal((await journal.inventory()).attempts, 0);
-  await journal.close();
+  assert.equal((await f.journal.inventory()).attempts, 0);
 });
 
 test('revocation after COMMIT rejects delivery but leaves matched historical acceptance without native evidence', async (t) => {
-  const original = FrozenBrowserValidator.open;
   let id = '';
   let actionId = '';
   let rejected = false;
   let f: Awaited<ReturnType<typeof fixture>>;
-  FrozenBrowserValidator.open = (async (
-    options: Parameters<typeof original>[0] & { mode?: string },
-  ) => {
-    const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-    if (options.mode !== 'acceptance-only') return journal;
-    const acceptance = journal as unknown as FrozenBrowserAcceptanceJournal;
-    return Object.freeze({
-      ...acceptance,
-      accept: async (...args: Parameters<typeof acceptance.accept>) => {
-        const result = await acceptance.accept(...args);
-        void f.controller.command(command({ type: 'pause', caseId: id }));
-        await until(
-          async () => (await f.controller.snapshot()).cases[0],
-          (c) => c.status === 'pause-requested',
-        );
-        return result;
-      },
-    });
-  }) as typeof original;
-  t.after(() => {
-    FrozenBrowserValidator.open = original;
-  });
+  // Revokes once the journal has committed and released the acceptance.
+  const original = WorkerJournal.prototype.accept;
+  t.mock.method(
+    WorkerJournal.prototype,
+    'accept',
+    async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+      const result = await Reflect.apply(original, this, args);
+      void f.controller.command(command({ type: 'pause', caseId: id }));
+      await until(
+        async () => (await f.controller.snapshot()).cases[0],
+        (c) => c.status === 'pause-requested',
+      );
+      return result;
+    },
+  );
   f = await fixture(t, {
     offlineWorkerAcceptance: true,
     check: async (r, source) => {

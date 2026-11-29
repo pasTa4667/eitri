@@ -9,12 +9,16 @@ import type {
   OfflineActionWorkspace,
   WorkerConsumedAdmissionObservation,
 } from '../src/controller.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
+import {
+  DirectValidator,
+  WorkerJournal,
+  frozenBrowserRequest,
+} from '../src/containment/browser/index.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserReport,
   HistoricalWorkerSelection,
-} from '../src/frozen-browser.ts';
+} from '../src/containment/browser/index.ts';
 import { ArtifactStore } from '../src/artifacts.ts';
 import { NativeCase } from '../src/native.ts';
 import { digest } from '../src/domain.ts';
@@ -28,7 +32,7 @@ import {
   receipt,
   command,
 } from './controller-worker-association-fixture.ts';
-import { consumedRecord, selector, writeRows } from './frozen-browser-cleanup-fixture.ts';
+import { consumedRecord, selector, writeRows } from './containment/support/cleanup-fixture.ts';
 
 const png = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082',
@@ -189,7 +193,7 @@ for (const [kind, literal, outcome, passed] of [
     behavioralReport(r, literal);
     const original = structuredClone(r);
     let reads = 0;
-    t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', () => {
+    t.mock.method(WorkerJournal.prototype, 'selection', () => {
       reads++;
       return Promise.resolve(structuredClone(selection(r)));
     });
@@ -197,13 +201,15 @@ for (const [kind, literal, outcome, passed] of [
     const before = await files(f.directory);
     const journalBefore = await files(f.journalDirectory);
     for (const target of [
-      FrozenBrowserValidator.prototype,
+      WorkerJournal.prototype,
+      DirectValidator.prototype,
       ArtifactStore.prototype,
       NativeCase.prototype,
     ])
       for (const method of Object.getOwnPropertyNames(target)) {
         if (
           method === 'constructor' ||
+          (target === WorkerJournal.prototype && method === 'selection') ||
           typeof Object.getOwnPropertyDescriptor(target, method)?.value !== 'function'
         )
           continue;
@@ -211,7 +217,7 @@ for (const [kind, literal, outcome, passed] of [
           throw Error(`unexpected-effect-${method}`);
         });
       }
-    t.mock.method(FrozenBrowserValidator, 'open', () => {
+    t.mock.method(DirectValidator, 'open', () => {
       throw Error('writable-open');
     });
     t.mock.method(Date, 'now', () => {
@@ -291,7 +297,7 @@ test('inspectWorkerConsumedAdmission preserves the state matrix and never backfi
   const read = () => f.controller.inspectWorkerConsumedAdmission(id, r.source.action.id);
   const { workerIntent: _intent, ...withoutIntent } = r.source;
   updateSource(f.directory, withoutIntent);
-  const forbiddenRead = t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', () => {
+  const forbiddenRead = t.mock.method(WorkerJournal.prototype, 'selection', () => {
     throw Error('unrecorded-history-acquisition');
   });
   assert.deepEqual(await read(), { state: 'unrecorded' });
@@ -412,9 +418,7 @@ for (const mismatch of ['request-digest', 'configuration', 'report-request'] as 
     if (mismatch === 'configuration')
       Object.assign(r.report.evidence!.provenance, { configurationDigest: 'f'.repeat(64) });
     if (mismatch === 'report-request') Object.assign(r.report.request, { allowanceMs: 59999 });
-    t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', async () =>
-      structuredClone(selection(r)),
-    );
+    t.mock.method(WorkerJournal.prototype, 'selection', async () => structuredClone(selection(r)));
     await assert.rejects(
       f.controller.inspectWorkerConsumedAdmission(id, r.source.action.id),
       /invalid-frozen-browser-admission/,
@@ -530,16 +534,16 @@ test('inspectWorkerConsumedAdmission captures intent and independent pins before
   const release = gate();
   t.after(() => release.resolve());
   let reads = 0;
-  const original = FrozenBrowserValidator.readHistoricalSelection;
+  const original = WorkerJournal.prototype.selection;
   t.mock.method(
-    FrozenBrowserValidator,
-    'readHistoricalSelection',
-    async (options: Parameters<typeof original>[0]) => {
+    WorkerJournal.prototype,
+    'selection',
+    async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
       if (++reads === 1) {
         entered.resolve();
         await release.promise;
       }
-      return original(options);
+      return Reflect.apply(original, this, args);
     },
   );
   const raw = f.controller.inspectWorkerConsumedHistory(id, r.source.action.id);
@@ -596,13 +600,12 @@ for (const stage of ['lazy', 'acquiring', 'held', 'revoked-draining'] as const)
         return { type: 'infrastructure' };
       },
     });
-    const originalOpen = FrozenBrowserValidator.open;
+    const originalConsumer = WorkerJournal.prototype.consumer;
     t.mock.method(
-      FrozenBrowserValidator,
-      'open',
-      async (options: Parameters<typeof originalOpen>[0] & { mode?: string }) => {
-        const journal = await Reflect.apply(originalOpen, FrozenBrowserValidator, [options]);
-        if (options.mode !== 'consumption-only') return journal;
+      WorkerJournal.prototype,
+      'consumer',
+      async function (this: WorkerJournal, ...args: Parameters<typeof originalConsumer>) {
+        const journal = await Reflect.apply(originalConsumer, this, args);
         openEntered.resolve();
         if (stage === 'acquiring') await releaseOpen.promise;
         if (stage !== 'revoked-draining') return journal;
@@ -617,13 +620,13 @@ for (const stage of ['lazy', 'acquiring', 'held', 'revoked-draining'] as const)
       },
     );
     let reads = 0;
-    const originalRead = FrozenBrowserValidator.readHistoricalSelection;
+    const originalRead = WorkerJournal.prototype.selection;
     t.mock.method(
-      FrozenBrowserValidator,
-      'readHistoricalSelection',
-      (options: Parameters<typeof originalRead>[0]) => {
+      WorkerJournal.prototype,
+      'selection',
+      function (this: WorkerJournal, ...args: Parameters<typeof originalRead>) {
         reads++;
-        return originalRead(options);
+        return Reflect.apply(originalRead, this, args);
       },
     );
     const id = await f.add();
@@ -666,7 +669,7 @@ test('inspectWorkerConsumedAdmission validates sources and facts before history 
   const id = await f.add();
   await f.parked(id);
   const r = records(f);
-  t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', () => {
+  t.mock.method(WorkerJournal.prototype, 'selection', () => {
     throw Error('unexpected-acquisition');
   });
   for (const [caseId, action, code] of [
@@ -719,33 +722,26 @@ for (const immediate of [false, true])
     const release = gate();
     t.after(() => release.resolve());
     const events: string[] = [];
-    const acquisition = FrozenBrowserValidator as unknown as {
-      acquireJournal(options: {
-        historical?: true;
-      }): Promise<{ guard(): Promise<void>; close(): void }>;
-    };
-    const acquire = acquisition.acquireJournal;
+    // Each historical read enters `selection` and has released the journal once it returns.
+    const select = WorkerJournal.prototype.selection;
     let reads = 0;
-    t.mock.method(acquisition, 'acquireJournal', async (options: { historical?: true }) => {
-      const journal = await Reflect.apply(acquire, FrozenBrowserValidator, [options]);
-      if (!options.historical) return journal;
-      const index = ++reads;
-      events.push(`acquired-${index}`);
-      return {
-        ...journal,
-        guard: async () => {
-          if (index === 1 && !immediate) {
-            entered.resolve();
-            await release.promise;
-          }
-          await journal.guard();
-        },
-        close: () => {
-          journal.close();
+    t.mock.method(
+      WorkerJournal.prototype,
+      'selection',
+      async function (this: WorkerJournal, ...args: Parameters<typeof select>) {
+        const index = ++reads;
+        events.push(`acquired-${index}`);
+        if (index === 1 && !immediate) {
+          entered.resolve();
+          await release.promise;
+        }
+        try {
+          return await Reflect.apply(select, this, args);
+        } finally {
           events.push(`closed-${index}`);
-        },
-      };
-    });
+        }
+      },
+    );
     const workspaceClose = WorkspaceStore.prototype.close;
     t.mock.method(WorkspaceStore.prototype, 'close', async function (this: WorkspaceStore) {
       assert.ok(events.includes('converted'));

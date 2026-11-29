@@ -20,17 +20,18 @@ import type {
 } from '../../src/controller.ts';
 import { digest, uuid } from '../../src/domain.ts';
 import type { AdmittedCheckRequest, RealBrowserCheck, Snapshot } from '../../src/domain.ts';
-import { FrozenBrowserValidator } from '../../src/frozen-browser.ts';
+import { WorkerJournal, createWorkerJournal } from '../../src/containment/browser/index.ts';
 import type {
   FrozenBrowserAcceptance,
+  FrozenBrowserConsumedReport,
   FrozenBrowserConsumption,
-  FrozenBrowserConsumedRunKey,
-  FrozenBrowserJournal,
   FrozenBrowserRequest,
   RecoveryInventory,
-  RecoveryRun,
-} from '../../src/frozen-browser.ts';
-import { repositoryId, virtualPath, WorkspaceStore } from '../../src/workspace.ts';
+} from '../../src/containment/browser/index.ts';
+
+type RecoveryRun = FrozenBrowserConsumption['run'];
+type FrozenBrowserConsumedRunKey = FrozenBrowserConsumedReport['consumedRun'];
+import { repositoryId, virtualPath } from '../../src/workspace.ts';
 
 if (process.env.EITRI_FROZEN_DOCKER_ACCEPTANCE !== '1')
   throw new Error(
@@ -162,10 +163,7 @@ for (const scenario of scenarios)
       console.log(`Fixture and diagnostics retained at ${root}`);
       const directory = join(root, 'controller');
       const journalDirectory = join(root, 'journal');
-      const workspaceDirectory = join(root, 'bootstrap-workspace');
       let controller: Controller | undefined;
-      let workspace: WorkspaceStore | undefined;
-      let journal: FrozenBrowserJournal | FrozenBrowserValidator | undefined;
       const counters = {
         providerTurns: 0,
         assessmentCalls: 0,
@@ -184,16 +182,6 @@ for (const scenario of scenarios)
         await controller.close();
         controller = undefined;
       };
-      const closeJournal = async () => {
-        if (!journal) return;
-        await journal.close();
-        journal = undefined;
-      };
-      const closeWorkspace = async () => {
-        if (!workspace) return;
-        await workspace.close();
-        workspace = undefined;
-      };
       t.after(async () => {
         const failures: unknown[] = [];
         if (controller) {
@@ -203,7 +191,7 @@ for (const scenario of scenarios)
             failures.push(error);
           }
         }
-        for (const close of [closeController, closeJournal, closeWorkspace]) {
+        for (const close of [closeController]) {
           try {
             await close();
           } catch (error) {
@@ -220,28 +208,13 @@ for (const scenario of scenarios)
           throw new AggregateError(failures, `Teardown failed, retained ${root}`);
       });
       await mkdir(journalDirectory, { mode: 0o700 });
-      await mkdir(workspaceDirectory, { mode: 0o700 });
       const pinnedBase = await baseImage(root);
       diagnostics.pinnedBase = pinnedBase;
-      const openWorkspace = async () => {
-        assert.equal(workspace, undefined);
-        workspace = await WorkspaceStore.open({
-          directory: workspaceDirectory,
-          regressionDirectory: virtualPath('regression'),
-        });
-        return workspace;
-      };
-      journal = await FrozenBrowserValidator.open({
+      const created = await createWorkerJournal(journalDirectory);
+      const initialInventory = await new WorkerJournal({
         directory: journalDirectory,
-        workspace: await openWorkspace(),
-      });
-      await closeJournal();
-      journal = await FrozenBrowserValidator.open({
-        directory: journalDirectory,
-        workspace: workspace!,
-        mode: 'journal-only',
-      });
-      const initialInventory = await journal.inventory();
+        identity: created,
+      }).inventory();
       diagnostics.initialInventory = initialInventory;
       assert.equal(initialInventory.attempts, 0);
       assert.equal(initialInventory.contribution, 0);
@@ -251,8 +224,6 @@ for (const scenario of scenarios)
         ownerId: initialInventory.ownerId,
         configurationDigest: initialInventory.configurationDigest,
       };
-      await closeJournal();
-      await closeWorkspace();
 
       let callbackRequest: AdmittedCheckRequest | undefined;
       let selection: OfflineActionWorkspace['selection'] | undefined;
@@ -535,20 +506,13 @@ for (const scenario of scenarios)
       assert.ok(uuid((results[0].data as { actionId: string }).actionId));
 
       const readInventory = async (): Promise<RecoveryInventory> => {
-        const store = await openWorkspace();
-        journal = await FrozenBrowserValidator.open({
+        return new WorkerJournal({
           directory: journalDirectory,
-          workspace: store,
-          mode: 'journal-only',
-          expectedIdentity: {
+          identity: {
             ownerId: binding.ownerId,
             configurationDigest: initialInventory.configurationDigest,
           },
-        });
-        const inventory = await journal.inventory();
-        await closeJournal();
-        await closeWorkspace();
-        return inventory;
+        }).inventory();
       };
       const inventory = await readInventory();
       diagnostics.inventory = inventory;
