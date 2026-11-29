@@ -20,7 +20,8 @@ import type { AssistantMessageEventStream, AssistantMessageEvent } from '@earend
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import { NativeCase } from '../src/native.ts';
-import type { RuntimeHost } from '../src/native.ts';
+import { ActiveWorkBudget } from '../src/budget/index.ts';
+import type { ActionLease } from '../src/budget/index.ts';
 import { actionDeadlineAt } from '../src/domain.ts';
 import type { Action, Case } from '../src/domain.ts';
 
@@ -62,6 +63,37 @@ function scheduler() {
       };
     },
   };
+}
+// The action lease seam (ADR-0008): replaces members of every lease the budget hands out.
+function leases(t: test.TestContext, wrap: (lease: ActionLease) => Partial<ActionLease>) {
+  const lease = ActiveWorkBudget.prototype.lease;
+  t.mock.method(
+    ActiveWorkBudget.prototype,
+    'lease',
+    function (this: ActiveWorkBudget, ...args: Parameters<typeof lease>): ActionLease {
+      const held = lease.apply(this, args);
+      return { ...held, ...wrap(held) };
+    },
+  );
+}
+// Holds the first tool action after its operation (and the transition it committed) settled,
+// before the native bookkeeping that follows; the lease's signal still applies.
+function holdFirstTool(t: test.TestContext, held: () => void, release: Promise<void>) {
+  let holding = false;
+  leases(t, (lease) => {
+    if (holding || lease.action.kind !== 'tool') return {};
+    holding = true;
+    return {
+      abortable: (operation) =>
+        lease.abortable(
+          operation.then(async (value) => {
+            held();
+            await release;
+            return value;
+          }),
+        ),
+    };
+  });
 }
 const call = (name: string, args = {}) =>
   fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -277,25 +309,22 @@ for (const kind of ['model', 'tool'] as const)
 
 for (const conclusion of ['progress', 'no-fix'] as const)
   for (const expired of [false, true])
-    test(`${conclusion} assessment ${expired ? 'denies expiry during metadata' : 'allows confirmed self-transition bookkeeping'}`, async (t) => {
+    test(`${conclusion} assessment ${expired ? 'denies expiry during the assessment tool' : 'allows confirmed self-transition bookkeeping'}`, async (t) => {
       let now = 1000;
-      const original = NativeCase.prototype.metadata;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        const result = await original.call(this);
-        if (expired && this.host.current().status === 'running') {
-          const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
-          try {
-            const row = db
-              .prepare('SELECT value FROM actions WHERE case_id=?')
-              .get(this.host.current().id);
-            const action: Action | undefined = row && JSON.parse(String(row.value));
-            if (action?.kind === 'tool') now = action.startedAt + action.limitMs;
-          } finally {
-            db.close();
-          }
-        }
-        return result;
-      });
+      // The tool's deadline passes after its entry check, while the assessment runs.
+      if (expired)
+        leases(t, (lease) => {
+          if (lease.action.kind !== 'tool') return {};
+          let entered = false;
+          return {
+            check: () => {
+              lease.check();
+              if (entered) return;
+              entered = true;
+              now = lease.action.startedAt + lease.action.limitMs;
+            },
+          };
+        });
       const f = await fixture(t, { clock: () => now, actionWakeup: scheduler().wakeup }, [
         async () => {
           const c = (await f.controller.snapshot()).cases[0];
@@ -358,34 +387,7 @@ for (const transition of ['assessment', 'baseline-stop'] as const)
       release = gate();
     t.after(() => release.resolve());
     const scheduled = scheduler();
-    if (transition === 'assessment') {
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped && this.host.current().status === 'running') {
-          wrapped = true;
-          const assess = this.host.assess;
-          this.host.assess = async (...args) => {
-            await assess(...args);
-            confirmed.resolve();
-            await release.promise;
-          };
-        }
-        return original.call(this);
-      });
-    } else {
-      const original = NativeCase.prototype.publish;
-      t.mock.method(
-        NativeCase.prototype,
-        'publish',
-        async function (this: NativeCase, ...args: Parameters<typeof original>) {
-          const result = await original.apply(this, args);
-          confirmed.resolve();
-          await release.promise;
-          return result;
-        },
-      );
-    }
+    holdFirstTool(t, confirmed.resolve, release.promise);
     const f = await fixture(
       t,
       {
@@ -462,28 +464,29 @@ for (const retry of [false, true])
     let actionId = '';
     let barrier: Promise<void> | undefined;
     let native!: Pick<NativeCase, 'root' | 'host'>;
+    // Kept: the race is inside Pi Durable. Only NativeCase holds the session's conversation,
+    // which the test needs to stage a competing commit and replay the result submission.
+    let session: Pick<NativeCase, 'root' | 'host'> | undefined;
     const original = NativeCase.prototype.metadata;
-    let wrapped = false;
     t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        const mayRecordCompletion = this.host.mayRecordCompletion;
-        this.host.mayRecordCompletion = (action) => {
-          const confirmed = mayRecordCompletion(action);
-          if (confirmed && !actionId) {
-            native = { root: this.root, host: this.host };
-            actionId = action.id;
-            barrier = this.root.commit(async () => {
-              blocked.resolve();
-              await release.promise;
-            }, context);
-            queueMicrotask(() => queued.resolve());
-          }
-          return confirmed;
-        };
-      }
+      session ??= { root: this.root, host: this.host };
       return original.call(this);
     });
+    leases(t, (lease) => ({
+      confirmed: () => {
+        const confirmed = lease.confirmed();
+        if (confirmed && !actionId) {
+          native = session!;
+          actionId = lease.action.id;
+          barrier = native.root.commit(async () => {
+            blocked.resolve();
+            await release.promise;
+          }, context);
+          queueMicrotask(() => queued.resolve());
+        }
+        return confirmed;
+      },
+    }));
     const f = await fixture(
       t,
       {
@@ -602,6 +605,8 @@ for (const retry of [false, true])
     let retryArmed = false;
     let actionId = '';
     let wrapped = false;
+    // Kept: the test stages the action-result entry inside NativeCase's own Pi Durable
+    // transaction (root.commit/appendEntry), which no lease or controller interface reaches.
     const metadata = NativeCase.prototype.metadata;
     t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
       if (!wrapped) {
@@ -719,19 +724,13 @@ for (const kind of ['model', 'tool'] as const)
   for (const delta of [-1, 0, 1])
     test(`${kind} final retirement sample at D${delta < 0 ? delta : `+${delta}`} rejects late success`, async (t) => {
       let now = 1000;
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped) {
-          wrapped = true;
-          const finish = this.host.finish;
-          this.host.finish = (action, ...args) => {
-            if (action.kind === kind) now = action.startedAt + action.limitMs + delta;
-            return finish(action, ...args);
-          };
-        }
-        return original.call(this);
-      });
+      leases(t, (lease) => ({
+        finish: (...args) => {
+          const { action } = lease;
+          if (action.kind === kind) now = action.startedAt + action.limitMs + delta;
+          return lease.finish(...args);
+        },
+      }));
       const f = await fixture(
         t,
         {
@@ -767,57 +766,6 @@ test('derived action endpoint validates safe integer addition without changing t
   ])
     assert.throws(() => actionDeadlineAt(action), { code: 'invalid-action-state' });
 });
-
-for (const advancing of [false, true])
-  for (const allowanceMs of [200, 600000])
-    test(`admission uses one charge/start sample with ${allowanceMs} case allowance and ${advancing ? 'advancing' : 'fixed'} clock`, async (t) => {
-      let now = 1000;
-      const admitted: { action: Action; c: Case }[] = [];
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped) {
-          wrapped = true;
-          const admit = this.host.admit;
-          this.host.admit = (...args) => {
-            const action = admit(...args);
-            admitted.push({ action, c: this.host.current() });
-            return action;
-          };
-        }
-        return original.call(this);
-      });
-      const f = await fixture(
-        t,
-        {
-          clock: () => (advancing ? now++ : now),
-          allowanceMs,
-          actionWakeup: scheduler().wakeup,
-          probe: async () => 'One bounded operation',
-        },
-        [call('probe'), fauxAssistantMessage('Done')],
-      );
-      const id = await f.add();
-      await f.parked(id);
-      assert.deepEqual(
-        admitted.map(({ action }) => action.kind),
-        ['model', 'tool', 'model'],
-      );
-      for (const { action, c } of admitted) {
-        assert.equal(action.startedAt, c.accountedAt);
-        assert.equal(action.usedAtStart, c.usedMs);
-        assert.equal(
-          action.limitMs,
-          Math.min(action.kind === 'model' ? 120000 : 60000, c.remainingMs),
-        );
-        assert.equal(c.usedMs + c.remainingMs, allowanceMs);
-      }
-      if (!advancing)
-        assert.deepEqual(
-          admitted.map(({ action }) => action.limitMs),
-          allowanceMs === 200 ? [200, 200, 200] : [120000, 60000, 120000],
-        );
-    });
 
 for (const kind of ['model', 'tool'] as const)
   for (const reopenedAt of [500, 61000, 999999])
@@ -867,9 +815,6 @@ for (const kind of ['model', 'tool'] as const)
       assert.equal(c.remainingMs, kind === 'model' ? 479800 : 539800);
       assert.equal(c.accountedAt, null);
       assert.equal(f.faux.state.callCount, 1);
-      const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
-      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM actions').get()!.n, 0);
-      db.close();
       assert.equal(JSON.parse(actionBytes).startedAt, 1000);
     });
 
@@ -879,7 +824,6 @@ test('unsafe recovered endpoint fails closed without replay or rewriting the leg
   ]);
   const id = await f.add();
   await f.parked(id);
-  let bytes = '';
   await f.restart(() => {
     const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'));
     const c = JSON.parse(String(db.prepare('SELECT value FROM cases WHERE id=?').get(id)!.value));
@@ -892,36 +836,27 @@ test('unsafe recovered endpoint fails closed without replay or rewriting the leg
       limitMs: 60000,
       usedAtStart: 0,
     };
-    bytes = JSON.stringify(action);
-    db.prepare('INSERT INTO actions VALUES(?,?,?)').run(action.id, id, bytes);
+    db.prepare('INSERT INTO actions VALUES(?,?,?)').run(action.id, id, JSON.stringify(action));
     db.close();
   });
+  // That the row itself is left untouched is asserted at the budget interface
+  // (test/budget/budget.test.ts, invalid actions fail closed).
   const c = (await f.controller.snapshot()).cases[0];
   assert.equal(c.status, 'needs-attention');
   assert.equal(c.native, 'missing');
   assert.equal(c.reason, 'invalid-action-state');
   assert.equal(f.faux.state.callCount, 1);
-  const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
-  assert.equal(db.prepare('SELECT value FROM actions WHERE case_id=?').get(id)!.value, bytes);
-  db.close();
 });
 
 for (const delta of [-1, 0, 1])
   test(`provider permission at D${delta < 0 ? delta : `+${delta}`} is checked after native setup`, async (t) => {
     let now = 1000;
-    const original = NativeCase.prototype.metadata;
-    let wrapped = false;
-    t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        const permit = this.host.permit;
-        this.host.permit = (action) => {
-          now = action!.startedAt + action!.limitMs + delta;
-          permit(action);
-        };
-      }
-      return original.call(this);
-    });
+    leases(t, (lease) => ({
+      permit: () => {
+        now = lease.action.startedAt + lease.action.limitMs + delta;
+        lease.permit();
+      },
+    }));
     const f = await fixture(t, { clock: () => now, actionWakeup: scheduler().wakeup }, [
       fauxAssistantMessage('Provider result'),
     ]);
@@ -1055,109 +990,6 @@ for (const revoke of ['deadline', 'epoch'] as const)
     assert.equal(f.faux.state.callCount, 1);
   });
 
-for (const field of [
-  'id',
-  'caseId',
-  'epoch',
-  'kind',
-  'startedAt',
-  'limitMs',
-  'usedAtStart',
-  'case-epoch',
-] as const)
-  test(`${field} mismatch denies permission, sampling, stop and finish before charging`, async (t) => {
-    let now = 1000;
-    const entered = gate(),
-      release = gate();
-    t.after(() => release.resolve());
-    let host!: RuntimeHost;
-    let action!: Action;
-    let callbacks = 0;
-    const original = NativeCase.prototype.metadata;
-    let wrapped = false;
-    t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-      if (!wrapped) {
-        wrapped = true;
-        host = this.host;
-        const admit = host.admit;
-        host.admit = (...args) => {
-          const result = admit(...args);
-          if (result.kind === 'tool') action = result;
-          return result;
-        };
-      }
-      return original.call(this);
-    });
-    const f = await fixture(
-      t,
-      {
-        clock: () => now,
-        actionWakeup: scheduler().wakeup,
-        check: async () => {
-          callbacks++;
-          entered.resolve();
-          await release.promise;
-          return { type: 'infrastructure' };
-        },
-      },
-      [call('run_check', { kind: 'browser' })],
-    );
-    const id = await f.add();
-    await entered.promise;
-    const db = new DatabaseSync(join(f.directory, 'catalogue.sqlite'));
-    const originalCase = host.current();
-    const changedAction = { ...action };
-    if (field === 'case-epoch') {
-      db.prepare('UPDATE cases SET value=? WHERE id=?').run(
-        JSON.stringify({ ...originalCase, epoch: originalCase.epoch + 1 }),
-        id,
-      );
-    } else {
-      Reflect.set(
-        changedAction,
-        field,
-        typeof action[field] === 'number'
-          ? Number(action[field]) + 1
-          : field === 'kind'
-            ? 'model'
-            : randomUUID(),
-      );
-      db.prepare('UPDATE actions SET value=? WHERE id=?').run(
-        JSON.stringify(changedAction),
-        action.id,
-      );
-    }
-    const before = host.current();
-    now = 1075;
-    assert.throws(() => host.permit(action), { code: 'check-dispatch-denied' });
-    assert.throws(() => host.remaining(action), { code: 'check-dispatch-denied' });
-    const validation = Reflect.get(f.controller, 'validation');
-    assert.throws(() => Reflect.get(validation, 'dispatch').validateAction(id, action), {
-      code: 'check-dispatch-denied',
-    });
-    assert.deepEqual(
-      await validation.runCheck(id, action, 'browser', new AbortController().signal),
-      { type: 'stopped', execution: { type: 'uncertain' } },
-    );
-    host.finish(action, true, true);
-    assert.deepEqual(host.current(), before);
-    assert.equal(host.current().usedMs, 0);
-    assert.equal(host.current().remainingMs, 600000);
-    assert.equal(callbacks, 1);
-    const row = db.prepare('SELECT value FROM actions WHERE id=?').get(action.id);
-    if (field === 'case-epoch') assert.equal(row, undefined);
-    else assert.equal(row!.value, JSON.stringify(changedAction));
-    db.prepare(
-      'INSERT INTO actions VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-    ).run(action.id, id, JSON.stringify(action));
-    db.prepare('UPDATE cases SET value=? WHERE id=?').run(JSON.stringify(originalCase), id);
-    db.close();
-    release.resolve();
-    const view = await f.parked(id);
-    assert.equal(view.case.reason, 'check-infrastructure');
-    assert.equal(view.case.usedMs, 75);
-  });
-
 for (const transition of ['progress', 'no-fix', 'baseline-stop'] as const)
   test(`confirmed ${transition} cancels its execution wakeup while only bookkeeping remains`, async (t) => {
     let now = 1000;
@@ -1166,34 +998,7 @@ for (const transition of ['progress', 'no-fix', 'baseline-stop'] as const)
       retired = gate();
     t.after(() => release.resolve());
     const scheduled = scheduler();
-    if (transition === 'baseline-stop') {
-      const original = NativeCase.prototype.publish;
-      t.mock.method(
-        NativeCase.prototype,
-        'publish',
-        async function (this: NativeCase, ...args: Parameters<typeof original>) {
-          const result = await original.apply(this, args);
-          confirmed.resolve();
-          await release.promise;
-          return result;
-        },
-      );
-    } else {
-      const original = NativeCase.prototype.metadata;
-      let wrapped = false;
-      t.mock.method(NativeCase.prototype, 'metadata', async function (this: NativeCase) {
-        if (!wrapped) {
-          wrapped = true;
-          const assess = this.host.assess;
-          this.host.assess = async (...args) => {
-            await assess(...args);
-            confirmed.resolve();
-            await release.promise;
-          };
-        }
-        return original.call(this);
-      });
-    }
+    holdFirstTool(t, confirmed.resolve, release.promise);
     const f = await fixture(
       t,
       {

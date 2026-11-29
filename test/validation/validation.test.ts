@@ -20,7 +20,11 @@ const signal = () => new AbortController().signal;
 test('an unconfigured check stops with validation-not-configured', async (t) => {
   const h = await harness(t);
   const c = await h.open();
-  const run = await h.validation.runCheck(c.id, h.action(c), 'browser', signal());
+  const run = await h.validation.runCheck(
+    c.id,
+    { action: h.action(c), signal: signal() },
+    'browser',
+  );
   assert.deepEqual(run, { type: 'stopped', execution: { type: 'uncertain' } });
   assert.deepEqual(h.stops, ['validation-not-configured']);
   assert.equal(h.case(c.id).reason, 'validation-not-configured');
@@ -32,7 +36,7 @@ test('a simulated check becomes admitted evidence guarded by the action authorit
   });
   const c = await h.open();
   const action = h.action(c);
-  const run = await h.validation.runCheck(c.id, action, 'browser', signal());
+  const run = await h.validation.runCheck(c.id, { action, signal: signal() }, 'browser');
   assert.equal(run.type, 'evidence');
   if (run.type !== 'evidence') return;
   assert.deepEqual(run.check, {
@@ -73,7 +77,7 @@ test('a checkpoint edit becomes checkpoint evidence bound to its parent revision
   });
   const c = await h.open('implementation');
   const action = h.action(c);
-  const run = await h.validation.runCheck(c.id, action, 'checkpoint', signal());
+  const run = await h.validation.runCheck(c.id, { action, signal: signal() }, 'checkpoint');
   assert.equal(run.type, 'evidence');
   if (run.type !== 'evidence' || run.check.kind !== 'checkpoint' || run.check.simulated) return;
   assert.equal(run.check.passed, true);
@@ -97,7 +101,7 @@ test('a consumed browser report becomes an admitted real check', async (t) => {
   });
   const c = await h.open();
   const action = h.action(c);
-  const run = await h.validation.runCheck(c.id, action, 'baseline', signal());
+  const run = await h.validation.runCheck(c.id, { action, signal: signal() }, 'baseline');
   assert.deepEqual(h.stops, []);
   assert.equal(run.type, 'evidence');
   if (run.type !== 'evidence' || run.check.simulated || run.check.kind === 'checkpoint') return;
@@ -128,7 +132,11 @@ test('authority revoked mid-check stops the check and drains the worker scope', 
     },
   });
   const c = await h.open();
-  const pending = h.validation.runCheck(c.id, h.action(c), 'baseline', signal());
+  const pending = h.validation.runCheck(
+    c.id,
+    { action: h.action(c), signal: signal() },
+    'baseline',
+  );
   await accepted.promise;
   h.save({ ...h.case(c.id), status: 'paused' });
   assert.deepEqual(await pending, { type: 'stopped', execution: { type: 'uncertain' } });
@@ -151,12 +159,22 @@ test('recovery turns selecting and selected sources into interrupted ones', asyn
   });
   const selected = await h.open();
   assert.equal(
-    (await h.validation.runCheck(selected.id, h.action(selected), 'browser', signal())).type,
+    (
+      await h.validation.runCheck(
+        selected.id,
+        { action: h.action(selected), signal: signal() },
+        'browser',
+      )
+    ).type,
     'evidence',
   );
   const selecting = await h.open();
   failSelection = true;
-  await h.validation.runCheck(selecting.id, h.action(selecting), 'browser', signal());
+  await h.validation.runCheck(
+    selecting.id,
+    { action: h.action(selecting), signal: signal() },
+    'browser',
+  );
   assert.deepEqual(
     h.sources().map((s) => s.state),
     ['selected', 'selecting'],
@@ -181,10 +199,10 @@ test('a stale source is never selected twice and a foreign one parks the workspa
   const stale = await h.open();
   const action = h.action(stale);
   assert.equal(
-    (await h.validation.runCheck(stale.id, action, 'browser', signal())).type,
+    (await h.validation.runCheck(stale.id, { action, signal: signal() }, 'browser')).type,
     'evidence',
   );
-  assert.deepEqual(await h.validation.runCheck(stale.id, action, 'browser', signal()), {
+  assert.deepEqual(await h.validation.runCheck(stale.id, { action, signal: signal() }, 'browser'), {
     type: 'stopped',
     execution: { type: 'uncertain' },
   });
@@ -193,7 +211,7 @@ test('a stale source is never selected twice and a foreign one parks the workspa
   const foreign = await h.open();
   const owned = h.action(foreign);
   assert.equal(
-    (await h.validation.runCheck(foreign.id, owned, 'browser', signal())).type,
+    (await h.validation.runCheck(foreign.id, { action: owned, signal: signal() }, 'browser')).type,
     'evidence',
   );
   h.db

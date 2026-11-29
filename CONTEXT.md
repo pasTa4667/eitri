@@ -73,7 +73,7 @@ A specific version of a proposed code change to which validation results apply. 
 _Avoid_: Latest code (without identifying the version)
 
 **Action**:
-One bounded model request or tool execution within a remediation session, admitted against and charged to the session's active-work budget, with its own deadline. A session runs at most one action at a time.
+One bounded model request or tool execution within a remediation session, admitted against and charged to the session's active-work budget, with its own deadline. A session runs at most one action at a time. The work holding an action does so through an action lease: it may continue only while the deadline, the remaining budget and the session's authority all hold, and retiring the action charges its elapsed time. An action whose own transition already moved the session on (an assessment or stopped check) may still record its completion, unless the operator changed the session again.
 _Avoid_: Step, job, call (when referring to the budgeted unit)
 
 **Check**:
@@ -121,7 +121,7 @@ A local triage outcome that no repository change is appropriate under the curren
 _Avoid_: Fixed issue, permanently unfixable, not reproducible
 
 **Active-work budget**:
-The time allowance for actively executing remediation, excluding time queued, paused, or awaiting merge.
+The time allowance for actively executing remediation, excluding time queued, paused, or awaiting merge. It is charged only while the session is running, and each action is limited to the smaller of its own maximum and what remains. If the controller stops while an action runs, the action's unspent limit is charged in full on recovery. Retry grants a fresh allowance; Continue keeps what remains.
 _Avoid_: Session age, wall-clock deadline
 
 **Continue**:

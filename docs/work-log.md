@@ -1606,7 +1606,8 @@ Only three new implementation/test files, the contained-build contract and this 
 
 - [x] T0: module test layout, architecture test, recorded baseline.
 - [x] Phase A implementation (A1–A7); automated checkpoint verification is recorded below.
-- [ ] Checkpoint A native smoke, human sign-off and merge; Phase B (active-work budget) and Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
+- [x] Phase B implementation (B1–B4) on `refactor/active-work-budget`; automated checkpoint verification is recorded below.
+- [ ] Checkpoint A and B native operator smoke, human sign-off and merges; Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
 
 A behaviour-preserving refactor of the TypeScript controller. Persisted formats, security boundaries and live gates stay unchanged; the evidence trail is light (one commit per task, one entry per checkpoint).
 
@@ -1644,3 +1645,51 @@ Scope: `23f6c86..df28ecc`, plus this checkpoint's documentation. **No unresolved
 **Suggestion (non-blocking):** `src/validation/validation.ts:321,330` exposes `serial` and `parkWorkspace` publicly even though only the class uses them. Marking these helpers `private` would keep accidental callers from expanding the module contract. No cleanup is folded into this verification-only continuation.
 
 **Checkpoint remains a human gate:** native operator Start → Check now smoke, human sign-off and merge are still pending. Automated HTTP and Rust UI/client tests do not substitute for that observation. Stop here; do not start B1.
+
+## Architecture refactor — Checkpoint B automated verification (2026-11-28)
+
+B1–B4 are committed on `refactor/active-work-budget`, branched from the unmerged Checkpoint A tip `6d94a9d` at the operator's request: `039683d` (ADR-0008, accepted), `a09aba5` (budget, catalogue side), `917a0d3` (action lease; `RuntimeHost` 14 → 7 members), `262d094` (deadline tests at the budget interface). Persisted formats, fault points, error codes and security boundaries are unchanged.
+
+### Verification
+
+- **Default verification:** `npm run verify:all` exits 0: TypeScript lint/format/type/syntax checks, **2,594 Node tests, 2,594 pass**, no failure, cancellation or skip (the known `pi-native-repair-diagnostics` load flake did not recur in this run or in the per-task runs), then Rust lint/format and **36/36** Rust tests. Each task's `npm run verify` also exited 0 (B2 2,573, B3 2,573, B4 2,594).
+- **Count reconciliation:** Checkpoint A 2,559 + 14 budget interface tests (B2) = 2,573; B3 changes no count; B4 moves 12 tests out of `action-deadline` (4 admission-sample, 8 field-mismatch) and adds 33 at `test/budget/` (the 12 moved scenarios, tool-kind and legacy-recovery variants, lease lifetime and provider-permission tests) = **2,594**. Every moved or retargeted assertion has a row in `docs/testing.md`.
+- **Mutation checks:** orphan recovery charging zero, ignoring the confirmed state, a wakeup that never consults confirmation, a dispose that leaves the wakeup armed, and re-arming at a stale allowance each make the intended budget tests fail (the last as a non-terminating re-arm loop); restoring the source makes them pass.
+- **Behaviour preservation:** a normalising comparison against `6d94a9d` shows `charge`, `authenticatedAction`, `checkAllowance`, `confirmCompletion`, `mayRecordCompletion`, `stopCheck`, `finishAction`, `actionReceipt`, the orphan-recovery branch, `actionLifetime` and `abortable` unchanged apart from renames and port calls. The only intended differences: native and workspace readiness are one `ready(c)` port (same short-circuit order), and a provider request outside any lease now fails `dispatch-disabled` in NativeCase instead of inside the budget.
+- **Scripted runtime smoke:** `src/main.ts` in a fresh private data directory over HTTP, using its private capability without logging it. With the workflow stopped, Investigate queues the case and Pause parks it; after a graceful controller restart it is still paused, with 0 ms used and 600,000 ms remaining. Start keeps it paused (no charge); Continue runs it to **triage / needs-attention / assessment-required** with 26 ms charged. Check now then settles both scripted cases the same way. Both SIGTERM exits are 0. Scripted turns finish in milliseconds, so this pauses a queued, not a running, session; running pause-requested → paused recovery is covered by the `action-deadline` legacy-recovery tests. This is not a native click-through.
+- **Structure:** `RuntimeHost` has **7** members (`current`, `assess`, `checkpoint`, `probe`, `readFixture`, `fault`, `changed`); `actionLifetime` lives in `src/budget/lease.ts`. Controller is **1,136 lines** (target ≤ ~1,100), NativeCase **779**, budget **394**. Controller has no SQL on `actions` apart from its schema line. `NativeCase.prototype` patches in `action-deadline*` dropped from 10 to **2**, both justified in comments (Pi Durable races); no `action-deadline*` test or helper reads the `actions` table.
+
+Logs and exit statuses are under `.audit/checkpoint-b/` (`verify-b2`, `verify-b3`, `verify-b4`, `verify-all`, `smoke`). No real credentials, hosted services, genuine inference, Docker run, merge, deployment or production activation occurs.
+
+### Five-axis author review (`/skill:review`)
+
+Scope: `6d94a9d..262d094`, plus this checkpoint's documentation. **No Critical finding.** Two Important findings were acceptance gaps, not defects; both are resolved by the operator decisions below.
+
+| Axis | Result |
+| --- | --- |
+| Correctness | Moved code is unchanged by mechanical comparison; transaction boundaries, the completion WeakMap, retirement settling the action source in the same transaction and fault order are preserved. Budget and lease tests are mutation-checked; integration suites still pass unchanged where they did not reach removed members. |
+| Readability | Action admission, allowance, deadline and confirmation now read in one 290-line module; NativeCase's model and tool paths say `lease.check/finish/release` instead of seven host calls. |
+| Architecture | One enforced entry point (`src/budget/index.ts`); the shared catalogue connection and caller-owned transactions are kept. Validation's authority and stop ports are the budget's `authorize`/`stop`, and `actionRecord` is `budget.record`. The case-store port is narrow but has 11 members. |
+| Security | Every authority check is retained in place; the persisted action row (deep-equal) is still the only authority, and the lease confers nothing by itself. SQL stays parameterized. The lease is handed only to trusted NativeCase and Validation code, never to model input. |
+| Performance | Same queries per action as before; a lease adds a few closures per action. No new scan or unbounded loop. |
+
+**Important I1 — controller size:** `src/controller.ts` is 1,136 lines against "≤ ~1,100". What remains is orchestration plus `assess` policy (kept out of Phase B by plan decision 4) and case transitions that belong to the catalogue refactor (D). Recommendation: accept as within "~", or record a follow-up under D; no further extraction was folded in.
+
+**Important I2 — `actions` reads outside the deadline tests:** B4's "no test reads the `actions` table directly" holds for `action-deadline*` and its helper (B4's file scope), but 13 other test files plus the shared Validation helper (14 files total) still do (`check-dispatch`, `controller-workspace`, `controller-worker-*`, `controller-consumed-report-handoff`, `native-consumed-check-authority`, `pi-native-*`, `validation/support/harness`). Recommendation: either scope the criterion to the deadline tests or add a follow-up task to read through `budget.record`/`busy`.
+
+**Suggestions (non-blocking):**
+- `src/native.ts:217` — the model guard now runs the lifetime dispose inside the swallowed `try` around `lease.release()` (previously only the receipt was). A throwing wakeup canceller would be swallowed rather than reject the model run; only trusted cancellers exist (clearTimeout, test fakes).
+- `src/controller.ts:876` — `c = this.get(c.id)` is now redundant: it preceded the removed `actions` read, and the recovery transaction re-reads the case.
+- `BudgetPorts` `closing`/`starting`/`admitWorkflow` could fold into one lifecycle port when D replaces the case-store port.
+- Still open from Checkpoint A: `Validation.serial` and `parkWorkspace` are public.
+
+### Operator resolution of I1–I2
+
+The operator approved both recommendations after the follow-up `/skill:review`:
+
+- **I1 resolved:** accept Controller at 1,136 lines for Checkpoint B. Track extraction of the remaining assessment policy and case transitions under the catalogue (D) follow-up in `tasks/todo.md`; do not expand Phase B.
+- **I2 resolved:** scope B4's no-direct-`actions`-reads criterion to `action-deadline*` tests and their helper. Correct the remaining count to 13 other test files plus the shared Validation helper (14 total). This is not a repository-wide migration claim.
+
+`tasks/plan.md` and `tasks/todo.md` reflect these decisions. This is a documentation-only update; runtime tests are not rerun and earlier verification remains unchanged. Diff whitespace and decision/gate consistency are checked before commit. No code changes, native smoke, merges or Phase C work are included.
+
+**Checkpoint remains a human gate:** native operator click-through (Checkpoints A and B, including Pause/Continue across restart), checkpoint sign-off, and merging `refactor/validation-module` then `refactor/active-work-budget`. Approval of I1/I2 does not replace those gates. Stop here; do not start C1a.
