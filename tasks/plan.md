@@ -99,7 +99,7 @@ T0 baseline + test layout + architecture test
 - [x] C1b: Migrate test fakes from `PATH`/`Reflect` patches to the in-memory adapter
 - [x] C2: Extract the observation protocol as a pure module
 - [x] C3: Extract the run journal
-- [ ] C4: Design the narrowed validator interface (design-it-twice, user review)
+- [x] C4: Design the narrowed validator interface (design-it-twice, ADR-0009)
 - [ ] C5a: Implement the interface; migrate the Validation module and prototypes
 - [ ] C5b: Migrate tests; delete the old entry points
 - [ ] **Checkpoint C** (human review)
@@ -136,4 +136,4 @@ T0 baseline + test layout + architecture test
 
 ## Open questions
 
-1. **`FrozenBrowserValidator.reconcileConsumed`** is a documented offline library command with no caller: keep it public, make it internal, or delete it? (C4)
+None open. Question 1 (`reconcileConsumed`) was resolved by ADR-0009: it stays public as `WorkerJournal.reconcile`.

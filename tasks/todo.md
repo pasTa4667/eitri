@@ -424,11 +424,11 @@ It uses the case-store port from B1. The Validation module's authority port is n
 After A, the callers are the Validation module, `prototypes/pi-native-check.mjs` and tests. Decide which capabilities callers need (inventory, accept, consume, history read, cleanup reconciliation), how ownership and exclusivity are expressed without string modes, and plan.md open question 5.
 
 **Acceptance criteria:**
-- [ ] You approve the interface, recorded as ADR-0009. The target is ≤ ~10 exported types.
-- [ ] There is a migration map from each old entry point to its new one.
+- [x] You approve the interface, recorded as ADR-0009. The target is ≤ ~10 exported types (ADR-0009 settles on twelve, plus the Docker client types).
+- [x] There is a migration map from each old entry point to its new one.
 
 **Verification:**
-- [ ] Reviewed by you. No code changes.
+- [x] No code changes. Accepted on the operator's instruction to continue through Checkpoint C, with the recommended answer to open question 1 (keep `reconcile`); reviewed with the rest of Phase C.
 
 **Dependencies:** C3, A5b
 **Files:** `docs/adr/0009-contained-browser-validator.md`
