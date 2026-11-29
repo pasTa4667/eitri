@@ -220,7 +220,7 @@ It is constructed with the `DatabaseSync` and a case lookup, and never begins it
   - Automated HTTP smoke of the same `src/main.ts` entrypoint passes in a fresh private data directory: Start → Check now → both synthetic cases reach triage / needs-attention / assessment-required. This does not replace clicking the native operator.
 - [x] `controller.ts` is 1,326 lines (≤ ~1,500), and `RuntimeHost` has 14 members.
 - [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-a/`.
-- [ ] Human checkpoint sign-off and merge of `refactor/validation-module`; Phase B has not started.
+- [x] Human checkpoint sign-off and merge of `refactor/validation-module` (operator approval 2026-11-28, merged as `8d091f3`). The native operator click-through above was not run before the merge.
 
 ---
 
@@ -318,7 +318,7 @@ It uses the case-store port from B1. The Validation module's authority port is n
   - Automated HTTP smoke of `src/main.ts` passes: queued case paused, still paused with its allowance after a restart, Continue runs it to needs-attention; Check now settles both cases. Native click-through pending.
 - [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-b/`.
 - [x] Operator approval of review decisions I1–I2: accept the controller size with a catalogue follow-up and scope the actions-read criterion to the deadline tests.
-- [ ] Human checkpoint sign-off after native smoke, then merge `refactor/validation-module` before `refactor/active-work-budget`; Phase C has not started.
+- [x] Human checkpoint sign-off, then merge `refactor/validation-module` before `refactor/active-work-budget` (operator approval 2026-11-28, merged as `0cea91e`). The native click-through above was not run before the merge.
 
 ---
 
@@ -479,12 +479,18 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - [x] `npm run verify:all` is green, with the count explained: 2,597 Node tests and 36 Rust tests at `39ff5d5`; 2,598 after the review fix (`npm run verify`). See `docs/work-log.md`.
 - [x] Docker integration (OrbStack), `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1` against `test/integration/frozen-browser.test.ts`, `test/integration/controller-consumed-report-handoff.test.ts`, `test/integration/pi-native-check.test.mjs` and `test/integration/pi-native-repair.test.mjs`: **35/35 pass**, no skips. The optional `controller-profile-name-handoff` and `controller-application-check` runs (fixture-directory env vars) were not run.
 - [x] No `process.env.PATH =` in any test, and the remaining validator prototype patches (in `test/containment/` only) are each justified in a comment.
-- [ ] `validator.ts` is ≤ ~1,200 lines: it is **1,244** (review finding I2: accept, or extract the build-context assembly as a follow-up).
+- [x] `validator.ts` is ≤ ~1,200 lines: it is **1,244**. Review finding I2 was accepted as within "~" when the operator approved the merge; extracting the build-context assembly is an optional follow-up below.
 - [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-c/`.
-- [ ] Operator review: ADR-0009 (accepted on instruction to continue, not by explicit sign-off), finding I2, then merge after Checkpoints A and B.
+- [x] Operator review: ADR-0009, finding I2 and the merge after Checkpoints A and B were approved together on 2026-11-28. Merged as `fd795ab`; `npm run verify` on `main` passes 2,598/2,598.
 
 ---
 
-## Follow-up outside A–C: Catalogue (D)
+## Follow-ups outside A–C
+
+- [ ] Native operator click-through (Checkpoints A and B smoke, including Pause/Continue across a restart). Only the automated HTTP smoke ran before the merges.
+- [ ] Optional: extract the pure build-context assembly in `executeAdmitted` into `tar.ts` (Checkpoint C finding I2, about 55 lines).
+- [ ] Optional: the fixture-directory integration runs (`controller-profile-name-handoff`, `controller-application-check`).
+
+### Catalogue (D)
 
 - [ ] Move the remaining assessment policy and case transitions out of Controller when designing the catalogue module, preserving behaviour and caller-owned transactions. Owner: the catalogue refactor (D). Recorded by operator approval of Checkpoint B review finding I1; not authorization to start D or expand Phase B.

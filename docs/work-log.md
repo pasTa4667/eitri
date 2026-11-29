@@ -1730,3 +1730,27 @@ Scope: `0cb4a9a..edc7ba8`. **No Critical finding.** One Important finding was fi
 - The test-only `DirectValidator` is part of the public interface; it could move behind a test-support export if production code should not see it.
 
 **Checkpoint remains a human gate:** operator review of ADR-0009 (accepted on instruction, not by explicit sign-off), the I2 decision, the optional fixture-directory integration runs, and the merges (`refactor/validation-module`, then `refactor/active-work-budget`, then `refactor/contained-browser-validator`). Stop here.
+
+## Architecture refactor — checkpoint sign-off and merges (2026-11-28)
+
+The operator approved Checkpoints A, B and C together and authorised the merges. This approval also signs off ADR-0009, which had been accepted earlier only on an instruction to continue. It accepts Checkpoint C finding I2 as within "~": `validator.ts` stays at 1,244 lines, and the build-context extraction is an optional follow-up.
+
+The branches were merged into `main` in plan order with `--no-ff`, so each phase keeps its own merge commit:
+
+| Merge | Branch | Phase |
+| --- | --- | --- |
+| `8d091f3` | `refactor/validation-module` (`6d94a9d`) | A: Validation module, ADR-0007 |
+| `0cea91e` | `refactor/active-work-budget` (`bd9a3d1`) | B: active-work budget, ADR-0008 |
+| `fd795ab` | `refactor/contained-browser-validator` (`b61413e`) | C: contained browser validator, ADR-0009 |
+
+`main` had not moved since the baseline (`23f6c86`), so none of the merges had conflicts. The tree at `fd795ab` is identical to the verified Checkpoint C tip.
+
+- **Verification on `main`:** `npm run verify` exits 0 with **2,598 Node tests, all pass**, and no cancellations, skips or flake. Duration was 255 s, against 508 s at the baseline. The log is in `.audit/merge/`.
+- **Final structure:** `controller.ts` is 1,136 lines (2,855 at the baseline), `native.ts` 779 (1,033), and `validator.ts` 1,244. `src/frozen-browser.ts` had 3,660 lines and is now deleted. `RuntimeHost` has 7 members (17 at the baseline). There are three enforced module entry points: `src/validation/`, `src/budget/` and `src/containment/browser/`.
+
+**Not done before the merges:**
+
+- The native operator click-through for Checkpoints A and B was not run. Only the automated HTTP smoke of `src/main.ts` ran.
+- The fixture-directory integration runs were also skipped.
+
+Both are listed as follow-ups in `tasks/todo.md`. Nothing has been pushed to `origin`.

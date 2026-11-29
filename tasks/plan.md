@@ -85,14 +85,14 @@ T0 baseline + test layout + architecture test
 - [x] A5b: Extract check dispatch and candidate revision selection
 - [x] A6: NativeCase uses the Validation module; `RuntimeHost` loses 3 members
 - [x] A7: Tests at the Validation interface; replace past-interface tests
-- [ ] **Checkpoint A** (automated gates verified; native smoke and human sign-off pending)
+- [x] **Checkpoint A** (signed off and merged 2026-11-28, `8d091f3`; native click-through still outstanding)
 
 ### Phase B: Active-work budget
 - [x] B1: Design the action lease (design-it-twice, user review, ADR-0008)
 - [x] B2: Extract the budget module (catalogue side) with interface tests
 - [x] B3: Action lease in NativeCase and Validation; `RuntimeHost` down to 7 members
 - [x] B4: Move deadline tests to the budget interface
-- [ ] **Checkpoint B** (automated gates verified; size/criterion decisions I1–I2 approved; native smoke, checkpoint sign-off and merges pending)
+- [x] **Checkpoint B** (signed off and merged 2026-11-28, `0cea91e`; native click-through still outstanding)
 
 ### Phase C: Contained browser validator
 - [x] C1a: Docker client seam and CLI adapter, with adapter tests
@@ -102,7 +102,7 @@ T0 baseline + test layout + architecture test
 - [x] C4: Design the narrowed validator interface (design-it-twice, ADR-0009)
 - [x] C5a: Implement the interface; migrate the Validation module and prototypes
 - [x] C5b: Migrate tests; delete the old entry points
-- [ ] **Checkpoint C** (automated gates and Docker integration verified; validator size I2, ADR-0009 sign-off and merges pending)
+- [x] **Checkpoint C** (ADR-0009 and I2 accepted, merged 2026-11-28, `fd795ab`)
 
 ## Testing strategy
 
@@ -133,6 +133,7 @@ T0 baseline + test layout + architecture test
 5. **Light evidence trail.** Each checkpoint gets a `docs/work-log.md` entry with test counts, and each task gets one commit. No per-task `docs/evidence/<slice>/` directories.
 6. **Folder names:** `src/validation/`, `src/budget/` and `src/containment/browser/`.
 7. **Checkpoint B review decisions (operator-approved).** Accept Controller's 1,136 lines for this checkpoint and track remaining assessment policy/case transitions under catalogue (D), without expanding Phase B. Scope B4's no-direct-`actions`-reads criterion to `action-deadline*` tests and their helper. The 13 other test files plus the shared Validation helper (14 files total) are outside B4; no repository-wide migration is claimed. Native smoke, checkpoint sign-off and merges remain separate gates.
+8. **Checkpoint sign-off and merges (operator-approved, 2026-11-28).** The operator approved all three checkpoints together. That approval covers ADR-0009 and accepts Checkpoint C finding I2 (`validator.ts` at 1,244 lines) as within "~". The branches were merged into `main` in plan order with `--no-ff`. The native operator click-through was not run first and is tracked as a follow-up in todo.md.
 
 ## Open questions
 
