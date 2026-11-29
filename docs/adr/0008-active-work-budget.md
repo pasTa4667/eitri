@@ -6,7 +6,7 @@ status: accepted
 
 Action admission, allowance, deadline, completion confirmation, retirement and receipt move out of Controller into `src/budget/`, reachable only through `src/budget/index.ts`. NativeCase and the Validation module hold an **action lease** instead of calling back into Controller through seven `RuntimeHost` members (`admit`, `permit`, `remaining`, `mayRecordCompletion`, `wakeup`, `finish`, `receipt`). `actionLifetime` and its wakeup arming move with them.
 
-The move is behaviour-preserving. See the [refactor plan](../../tasks/plan.md), Phase B.
+The move is behaviour-preserving. See [ARCHITECTURE.md](../../ARCHITECTURE.md); the refactor plan (Phase B) is in git history at `d924d98`.
 
 ## Interface
 

@@ -1607,7 +1607,7 @@ Only three new implementation/test files, the contained-build contract and this 
 - [x] T0: module test layout, architecture test, recorded baseline.
 - [x] Phase A implementation (A1–A7); automated checkpoint verification is recorded below.
 - [x] Phase B implementation (B1–B4) on `refactor/active-work-budget`; automated checkpoint verification is recorded below.
-- [ ] Checkpoint A and B native operator smoke, human sign-off and merges; Phase C (contained browser validator). See the [plan](../tasks/plan.md) and [task list](../tasks/todo.md).
+- [ ] Checkpoint A and B native operator smoke, human sign-off and merges; Phase C (contained browser validator). See the refactor plan and task list in git history at `d924d98` (`tasks/plan.md`, `tasks/todo.md`).
 
 A behaviour-preserving refactor of the TypeScript controller. Persisted formats, security boundaries and live gates stay unchanged; the evidence trail is light (one commit per task, one entry per checkpoint).
 

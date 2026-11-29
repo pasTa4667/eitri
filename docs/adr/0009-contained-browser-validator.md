@@ -6,7 +6,7 @@ status: accepted
 
 The contained browser validator moves from `src/frozen-browser.ts` to `src/containment/browser/`, reachable only through `src/containment/browser/index.ts` (plan decision 1). Its interface changes from four mode-selected `open` overloads, three static readers and 31 exports to role-shaped capabilities on one journal location, plus a separate direct validator that only tests use.
 
-The move is behaviour-preserving. See the [refactor plan](../../tasks/plan.md), Phase C, task C4.
+The move is behaviour-preserving. See [ARCHITECTURE.md](../../ARCHITECTURE.md); the refactor plan (Phase C, task C4) is in git history at `d924d98`.
 
 ## Context
 

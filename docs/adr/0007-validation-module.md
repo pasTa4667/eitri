@@ -10,7 +10,7 @@ The path from "a check is requested for an admitted tool action" to "admitted va
 - **NativeCase:** the run_check conversion, check recording, and re-admission.
 - **Separate modules:** `native-browser-check`, `native-checkpoint`, `testing-gate` and `worker-execution-scope`.
 
-The move is behaviour-preserving. See the [refactor plan](../../tasks/plan.md).
+The move is behaviour-preserving. See [ARCHITECTURE.md](../../ARCHITECTURE.md); the refactor plan is in git history at `d924d98`.
 
 ## Interface
 
