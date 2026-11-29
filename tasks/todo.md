@@ -476,11 +476,12 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 **Scope:** M–L. If it runs past one session, split it by file family.
 
 ### ◆ Checkpoint C: Contained browser validator complete
-- [ ] `npm run verify:all` is green, with the count explained.
-- [ ] Docker integration (operator-run): `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test` against `test/integration/frozen-browser.test.ts`, `test/integration/controller-consumed-report-handoff.test.ts`, `test/integration/pi-native-check.test.mjs` and `test/integration/pi-native-repair.test.mjs`. Optionally also `controller-profile-name-handoff` and `controller-application-check`, with their fixture-directory env vars.
-- [ ] No `process.env.PATH =` outside CLI-adapter tests, and no unjustified `FrozenBrowserValidator` prototype patches.
-- [ ] `validator.ts` is ≤ ~1,200 lines.
-- [ ] `docs/work-log.md` entry. Merge after your review.
+- [x] `npm run verify:all` is green, with the count explained: 2,597 Node tests and 36 Rust tests at `39ff5d5`; 2,598 after the review fix (`npm run verify`). See `docs/work-log.md`.
+- [x] Docker integration (OrbStack), `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1` against `test/integration/frozen-browser.test.ts`, `test/integration/controller-consumed-report-handoff.test.ts`, `test/integration/pi-native-check.test.mjs` and `test/integration/pi-native-repair.test.mjs`: **35/35 pass**, no skips. The optional `controller-profile-name-handoff` and `controller-application-check` runs (fixture-directory env vars) were not run.
+- [x] No `process.env.PATH =` in any test, and the remaining validator prototype patches (in `test/containment/` only) are each justified in a comment.
+- [ ] `validator.ts` is ≤ ~1,200 lines: it is **1,244** (review finding I2: accept, or extract the build-context assembly as a follow-up).
+- [x] `docs/work-log.md` entry with counts and five-axis author review. Logs: `.audit/checkpoint-c/`.
+- [ ] Operator review: ADR-0009 (accepted on instruction to continue, not by explicit sign-off), finding I2, then merge after Checkpoints A and B.
 
 ---
 

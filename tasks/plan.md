@@ -102,7 +102,7 @@ T0 baseline + test layout + architecture test
 - [x] C4: Design the narrowed validator interface (design-it-twice, ADR-0009)
 - [x] C5a: Implement the interface; migrate the Validation module and prototypes
 - [x] C5b: Migrate tests; delete the old entry points
-- [ ] **Checkpoint C** (human review)
+- [ ] **Checkpoint C** (automated gates and Docker integration verified; validator size I2, ADR-0009 sign-off and merges pending)
 
 ## Testing strategy
 

@@ -1693,3 +1693,40 @@ The operator approved both recommendations after the follow-up `/skill:review`:
 `tasks/plan.md` and `tasks/todo.md` reflect these decisions. This is a documentation-only update; runtime tests are not rerun and earlier verification remains unchanged. Diff whitespace and decision/gate consistency are checked before commit. No code changes, native smoke, merges or Phase C work are included.
 
 **Checkpoint remains a human gate:** native operator click-through (Checkpoints A and B, including Pause/Continue across restart), checkpoint sign-off, and merging `refactor/validation-module` then `refactor/active-work-budget`. Approval of I1/I2 does not replace those gates. Stop here; do not start C1a.
+
+## Architecture refactor — Checkpoint C automated verification (2026-11-28)
+
+C4–C5b are committed on `refactor/contained-browser-validator`: `b293310` (ADR-0009, accepted on the operator's instruction to continue through Checkpoint C, with the recommended answer to open question 1: keep `reconcile`), `a39d3ff` (C5a: role-shaped interface, Validation and the prototype migrated, validator moved to `src/containment/browser/validator.ts`), `c82a059` (C5b, tests: validator tests moved to `test/containment/`, controller-level patches retargeted to `WorkerJournal`), `39ff5d5` (C5b, refactor: logic behind the interface, old `open` overloads, static readers, transitional block and `src/frozen-browser.ts` shim deleted), `edc7ba8` (review fix: inventory is pinned too). Persisted formats (journal files, records, configuration digest), error codes and ADR-0006 boundaries are unchanged.
+
+### Verification
+
+- **Default verification:** `npm run verify:all` exits 0: lint, format, type and syntax checks, **2,597 Node tests, all pass** at `39ff5d5`, then Rust lint/format and **36/36** Rust tests. After the review fix, `npm run verify` exits 0 with **2,598** tests, all pass. The known `pi-native-repair-diagnostics` load flake did not recur.
+- **Count reconciliation:** Checkpoint B 2,594 + 12 in C1a–C3 = 2,606; C5a adds five interface tests and one architecture test = 2,612; C5b removes the malformed-`mode` test (1 parent + 14 cases = 15 counted tests; the parameter no longer exists) = 2,597; the review fix adds one interface test = 2,598. Every moved, retargeted or removed assertion has a row in `docs/testing.md`.
+- **Docker integration (OrbStack, engine 29.8.2):** `EITRI_FROZEN_DOCKER_ACCEPTANCE=1 node --test --test-concurrency=1` against `test/integration/frozen-browser.test.ts`, `controller-consumed-report-handoff.test.ts`, `pi-native-check.test.mjs` and `pi-native-repair.test.mjs`: **35/35 pass**, no skips or cancellations. The optional `controller-profile-name-handoff` and `controller-application-check` runs need prepared fixture directories and were not run; both files type-check and lint against the new interface.
+- **Mutation checks:** removing inventory's identity pin, a mode string or a validator-internal import in `src/validation/` each make the intended test fail; restoring the source makes it pass.
+- **Structure:** `src/frozen-browser.ts` is gone. `src/containment/browser/index.ts` exports `WorkerJournal`, `createWorkerJournal`, `DirectValidator`, `dockerCli`, `frozenBrowserRequest`, the two admission functions and twelve validator types (27 before), plus the three Docker client types. `validator.ts` is **1,244** lines (target ≤ ~1,200). No `src/` file uses a mode string or the validator class outside the module (architecture test, now also over `test/` outside `test/containment/`). No test assigns `process.env.PATH`. The remaining validator prototype patches are in `test/containment/` only, each with a justifying comment.
+
+Logs and exit statuses are under `.audit/checkpoint-c/` (`verify-c5a`, `verify-c5b-1`, `verify-c5b-2`, `verify-all`, `integration`, `verify-review-fix`). No real credentials, hosted services, genuine inference, merge, deployment or production activation occurs; the Docker runs create and remove only labelled local test images and containers.
+
+### Five-axis author review (`/skill:review`)
+
+Scope: `0cb4a9a..edc7ba8`. **No Critical finding.** One Important finding was fixed (I1); one is an acceptance gap left for the operator (I2).
+
+| Axis | Result |
+| --- | --- |
+| Correctness | Moved code is unchanged apart from paths, `export` and the role split; every role still normalises interrupted runs and only direct validation finalises. Validation's authority checks around acceptance run in the same order (before the call, once the journal is held, after the journal accepted, after release). The 35 Docker integration tests and the crash-worker suites pass. |
+| Readability | Callers name the role (`journal.inventory()`, `journal.consumer({ workspace })`) instead of a mode string; one `browserJournal(binding)` helper replaces four identity snapshots in Validation. |
+| Architecture | One enforced entry point; the transitional exception and shim are gone. Containment tests use the internal role openers behind the interface; everything else uses `index.ts`. The test default Docker client is injected at one internal static (`acquireJournal`). |
+| Security | Least authority holds per role: only `consumer` and `DirectValidator` take a workspace or Docker client, and `src/validation/` still never passes one. Every `WorkerJournal` role requires the independently supplied identity at runtime (after I1). Process-local exclusivity and ADR-0006 file guards are unchanged. |
+| Performance | Same journal acquisitions per Validation call as before; a `WorkerJournal` is a two-field object built per call. No new scan or unbounded loop. |
+
+**Important I1 (fixed in `edc7ba8`):** `WorkerJournal.inventory()` passed an absent identity through to an identity-less inventory open, while every other role rejected it with `worker-journal-identity-required`. Validation always supplies the identity, but the public interface now pins every role, and an interface test covers all six.
+
+**Important I2, validator size:** `validator.ts` is 1,244 lines against "≤ ~1,200". What remains is the run lifecycle plus Docker cleanup (`resourceIds`, `remove`, `finalize`). Recommendation: accept as within "~", or extract the pure build-context assembly in `executeAdmitted` (Dockerfile rewrite, directory set and tar entries, about 55 lines) into `tar.ts` as a follow-up. Not folded in.
+
+**Suggestions (non-blocking):**
+- Acceptance gates in `controller-worker-acceptance` now hold before the journal is acquired instead of just after; the post-open authority check that catches the revocation moved from Validation into `WorkerJournal.accept`. Behaviour and error codes are the same; the window is recorded in `docs/testing.md`.
+- `DirectValidator.open` gained an optional `identity` pin (used by the profile-name probe), beyond ADR-0009's signature.
+- The test-only `DirectValidator` is part of the public interface; it could move behind a test-support export if production code should not see it.
+
+**Checkpoint remains a human gate:** operator review of ADR-0009 (accepted on instruction, not by explicit sign-off), the I2 decision, the optional fixture-directory integration runs, and the merges (`refactor/validation-module`, then `refactor/active-work-budget`, then `refactor/contained-browser-validator`). Stop here.
