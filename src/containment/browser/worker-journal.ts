@@ -41,7 +41,7 @@ export type WorkerJournalLocation = Readonly<{
 
 // Omits an absent client so test defaults for validators opened without one still apply.
 const client = (docker: DockerClient | undefined) => (docker === undefined ? {} : { docker });
-const require = (assertCurrentAuthority: () => true) => {
+const requireAuthority = (assertCurrentAuthority: () => true) => {
   if (assertCurrentAuthority() !== true) fail('worker-authority-denied');
 };
 
@@ -63,6 +63,8 @@ export class WorkerJournal {
   }
   /** Normalises interrupted pending runs, then reads the inventory. No Docker effects. */
   async inventory(): Promise<RecoveryInventory> {
+    // Every role is pinned; only the module's own tests open an identity-less inventory.
+    pinned({ directory: this.directory, expectedIdentity: this.identity });
     const journal = await openInventory({
       directory: this.directory,
       expectedIdentity: this.identity,
@@ -84,9 +86,9 @@ export class WorkerJournal {
       expectedIdentity: this.identity,
     });
     try {
-      require(assertCurrentAuthority);
+      requireAuthority(assertCurrentAuthority);
       const accepted = await journal.accept(request, assertCurrentAuthority);
-      require(assertCurrentAuthority);
+      requireAuthority(assertCurrentAuthority);
       return accepted;
     } finally {
       await journal.close();

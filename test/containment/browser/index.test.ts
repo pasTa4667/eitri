@@ -94,6 +94,30 @@ test('a journal pinned to another identity is refused for every role', async (t)
   await assert.rejects(journal.selection(request().action), refused);
 });
 
+test('a journal without an identity is refused for every role', async (t) => {
+  const { directory, workspace, request } = await setup(t);
+  const identity = await createWorkerJournal(directory);
+  const journal = new WorkerJournal({
+    directory,
+    identity: undefined as unknown as typeof identity,
+  });
+  const key = {
+    acceptanceId: randomUUID(),
+    runId: randomUUID(),
+    requestDigest: identity.configurationDigest,
+  };
+  const refused = { code: 'worker-journal-identity-required' };
+  await assert.rejects(journal.inventory(), refused);
+  await assert.rejects(
+    journal.accept(request(), () => true),
+    refused,
+  );
+  await assert.rejects(journal.consumer({ workspace }), refused);
+  await assert.rejects(journal.consumedReport(key), refused);
+  await assert.rejects(journal.selection(request().action), refused);
+  await assert.rejects(journal.reconcile(key, { workspace }), refused);
+});
+
 test('accept records an acceptance only under current authority', async (t) => {
   const { directory, request, docker } = await setup(t);
   const journal = new WorkerJournal({ directory, identity: await createWorkerJournal(directory) });

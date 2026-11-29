@@ -818,6 +818,7 @@ test('admitFrozenBrowserConsumedReport detaches blocked reports including diagno
 test('admitFrozenBrowserConsumedReport performs no validator or wall-clock work', (t) => {
   const f = fixture();
   const calls: string[] = [];
+  // Admission is pure: every internal validator method (no public seam lists them) must stay unused.
   for (const target of [FrozenBrowserValidator, FrozenBrowserValidator.prototype])
     for (const method of Object.getOwnPropertyNames(target)) {
       if (['constructor', 'length', 'name', 'prototype'].includes(method)) continue;
