@@ -374,10 +374,10 @@ for (const transition of ['assessment', 'baseline-stop'] as const)
         return original.call(this);
       });
     } else {
-      const original = NativeCase.prototype.recordCheck;
+      const original = NativeCase.prototype.publish;
       t.mock.method(
         NativeCase.prototype,
-        'recordCheck',
+        'publish',
         async function (this: NativeCase, ...args: Parameters<typeof original>) {
           const result = await original.apply(this, args);
           confirmed.resolve();
@@ -1131,10 +1131,14 @@ for (const field of [
     now = 1075;
     assert.throws(() => host.permit(action), { code: 'check-dispatch-denied' });
     assert.throws(() => host.remaining(action), { code: 'check-dispatch-denied' });
-    assert.throws(() => host.validateCheckAction(action), { code: 'check-dispatch-denied' });
-    assert.deepEqual(await host.check(action, 'browser', new AbortController().signal), {
-      type: 'uncertain',
+    const validation = Reflect.get(f.controller, 'validation');
+    assert.throws(() => Reflect.get(validation, 'dispatch').validateAction(id, action), {
+      code: 'check-dispatch-denied',
     });
+    assert.deepEqual(
+      await validation.runCheck(id, action, 'browser', new AbortController().signal),
+      { type: 'stopped', execution: { type: 'uncertain' } },
+    );
     host.finish(action, true, true);
     assert.deepEqual(host.current(), before);
     assert.equal(host.current().usedMs, 0);
@@ -1163,10 +1167,10 @@ for (const transition of ['progress', 'no-fix', 'baseline-stop'] as const)
     t.after(() => release.resolve());
     const scheduled = scheduler();
     if (transition === 'baseline-stop') {
-      const original = NativeCase.prototype.recordCheck;
+      const original = NativeCase.prototype.publish;
       t.mock.method(
         NativeCase.prototype,
-        'recordCheck',
+        'publish',
         async function (this: NativeCase, ...args: Parameters<typeof original>) {
           const result = await original.apply(this, args);
           confirmed.resolve();

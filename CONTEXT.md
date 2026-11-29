@@ -72,6 +72,14 @@ _Avoid_: Default checkout, shared workspace, history archive
 A specific version of a proposed code change to which validation results apply. Results for an earlier revision do not validate a newer one.
 _Avoid_: Latest code (without identifying the version)
 
+**Action**:
+One bounded model request or tool execution within a remediation session, admitted against and charged to the session's active-work budget, with its own deadline. A session runs at most one action at a time.
+_Avoid_: Step, job, call (when referring to the budgeted unit)
+
+**Check**:
+A trusted validation recipe of a fixed kind (baseline, checkpoint, unit, regression, build, browser) run against a candidate revision on behalf of a tool action. The model may request a check kind but never supply its recipe; only an admitted check produces validation evidence.
+_Avoid_: Test (when meaning the controller-owned recipe), agent claim
+
 **Validation evidence**:
 Recorded results and observations from checks actually run against a candidate revision. It is distinct from the agent's testing assessment and does not establish complete correctness.
 _Avoid_: Agent claim, proof of complete coverage

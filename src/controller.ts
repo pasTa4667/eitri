@@ -2,52 +2,30 @@ import { DatabaseSync } from 'node:sqlite';
 import { WorkflowGate } from './workflow.ts';
 import { mkdir, chmod, lstat, open, realpath, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  WorkspaceStore,
-  workspaceLimits,
-  caseId,
-  repositoryId,
-  requestId,
-  virtualPath,
-  gitRevision,
-  sha256,
-} from './workspace.ts';
-import type {
-  RepositoryId,
-  VirtualPath,
-  BaselineFile,
-  BrokerEdit,
-  GitRevision,
-  SavedReceipt,
-  FrozenRevision,
-  WorkspaceCheckpoint,
-} from './workspace.ts';
-import {
-  FrozenBrowserValidator,
-  frozenBrowserRequest,
-  admitFrozenBrowserConsumedReport,
-} from './frozen-browser.ts';
-import type {
-  FrozenBrowserRequest,
-  RecoveryInventory,
-  RecoveryRecord,
-  FrozenBrowserAcceptance,
-  FrozenBrowserAdmissionObservation,
-  FrozenBrowserConsumption,
-  FrozenBrowserConsumedRunKey,
-  FrozenBrowserConsumedReport,
-  FrozenBrowserConsumedExpectation,
-  FrozenBrowserAdmission,
-  HistoricalWorkerSelection,
-} from './frozen-browser.ts';
 import { NativeCase } from './native.ts';
-import type { DispatchedCheckExecution, ModelRoute } from './native.ts';
-import type { NativeExecutionAnchor } from './native-browser-check.ts';
-import { WorkerExecutionScope } from './worker-execution-scope.ts';
-import { checkpointEvidence } from './native-checkpoint.ts';
-import { ArtifactStore, artifactLimits, validateOutput } from './artifacts.ts';
+import type { ModelRoute } from './native.ts';
+import { Validation, normalizeValidationOptions } from './validation/index.ts';
+import type {
+  OfflineActionWorkspace,
+  OfflineWorkerJournalOptions,
+  OfflineWorkspaceOptions,
+  WorkerAssociationObservation,
+  WorkerConsumedAdmissionObservation,
+  WorkerConsumedHistoryObservation,
+  WorkerExecutionFactsObservation,
+} from './validation/index.ts';
+export type {
+  OfflineActionWorkspace,
+  OfflineWorkerJournalOptions,
+  OfflineWorkspaceOptions,
+  WorkerAssociationObservation,
+  WorkerConsumedAdmissionObservation,
+  WorkerConsumedHistoryObservation,
+  WorkerExecutionFactsObservation,
+} from './validation/index.ts';
+import { ArtifactStore } from './artifacts.ts';
 import {
   ControlError,
   actionDeadlineAt,
@@ -64,7 +42,6 @@ import {
 import type {
   Action,
   AdmittedCheckRequest,
-  ArtifactOutput,
   Assessment,
   Case,
   Check,
@@ -76,123 +53,6 @@ import type {
   Snapshot,
 } from './domain.ts';
 
-export type OfflineWorkspaceOptions = Readonly<{
-  repositoryId: RepositoryId;
-  regressionDirectory: VirtualPath;
-  baseline: readonly BaselineFile[];
-  workerScenarioId?: FrozenBrowserRequest['scenarioId'];
-}>;
-export type OfflineActionWorkspace = Readonly<{
-  workerAcceptance?: Readonly<{ accept(): Promise<FrozenBrowserAcceptance> }>;
-  workerConsumption?: Readonly<{ consume(): Promise<FrozenBrowserConsumption> }>;
-  selection: FrozenRevision;
-  readSelected(): Promise<readonly BaselineFile[]>;
-  edit(expectedRevision: GitRevision, input: Omit<BrokerEdit, 'requestId'>): Promise<SavedReceipt>;
-}>;
-export type OfflineWorkerJournalOptions = Readonly<{
-  directory: string;
-  ownerId: string;
-  configurationDigest: string;
-}>;
-type WorkerJournalBinding = OfflineWorkerJournalOptions & Readonly<{ version: 1 }>;
-type WorkerIntent = Readonly<{ request: FrozenBrowserRequest; requestDigest: string }>;
-export type WorkerAssociationObservation =
-  | Readonly<{ state: 'unrecorded' }>
-  | Readonly<{ state: 'absent'; intent: WorkerIntent }>
-  | Readonly<{ state: 'conflict'; intent: WorkerIntent; runs: readonly RecoveryRecord[] }>
-  | Readonly<{ state: 'matched'; intent: WorkerIntent; run: RecoveryRecord }>;
-type Historical<T> = Readonly<{ provenance: 'worker-journal'; value: T }>;
-type WorkerExecutionFacts = Readonly<{
-  consumedRun: FrozenBrowserConsumedRunKey;
-  admittedAt: number;
-  deadline: number;
-}>;
-export type WorkerExecutionFactsObservation =
-  | Readonly<{
-      state: 'unavailable';
-      reason: 'no-worker-intent' | 'not-retained-by-controller';
-    }>
-  | Readonly<{
-      state: 'retained';
-      provenance: 'controller-live-consumption';
-      intent: WorkerIntent;
-      binding: WorkerJournalBinding;
-      facts: WorkerExecutionFacts;
-    }>;
-type IndependentExecutionPins = WorkerExecutionFactsObservation;
-export type WorkerConsumedHistoryObservation =
-  | Readonly<{ state: 'unrecorded' }>
-  | Readonly<{ state: 'absent'; intent: WorkerIntent }>
-  | Readonly<{
-      state: 'conflict';
-      intent: WorkerIntent;
-      reason: 'request-mismatch' | 'legacy-execution';
-      observed: Historical<HistoricalWorkerSelection>;
-    }>
-  | Readonly<{
-      state: 'accepted-unconsumed';
-      intent: WorkerIntent;
-      acceptance: Historical<FrozenBrowserAcceptance>;
-      independentExecutionPins: IndependentExecutionPins;
-    }>
-  | Readonly<{
-      state: 'consumed';
-      intent: WorkerIntent;
-      acceptance: Historical<FrozenBrowserAcceptance>;
-      history: Historical<FrozenBrowserConsumedReport>;
-      independentExecutionPins: IndependentExecutionPins;
-    }>;
-type ConsumedObservation = Extract<WorkerConsumedHistoryObservation, { state: 'consumed' }>;
-type SettledHistory = Extract<FrozenBrowserConsumedReport, { state: 'settled' }>;
-type UnsettledHistory = Exclude<FrozenBrowserConsumedReport, { state: 'settled' }>;
-type RetainedPins = Extract<IndependentExecutionPins, { state: 'retained' }>;
-type UnavailablePins = Extract<IndependentExecutionPins, { state: 'unavailable' }>;
-type ConsumedWith<H extends FrozenBrowserConsumedReport, P extends IndependentExecutionPins> = Omit<
-  ConsumedObservation,
-  'history' | 'independentExecutionPins'
-> &
-  Readonly<{ history: Historical<H>; independentExecutionPins: P }>;
-export type WorkerConsumedAdmissionObservation =
-  | Exclude<WorkerConsumedHistoryObservation, { state: 'consumed' }>
-  | (ConsumedWith<UnsettledHistory, IndependentExecutionPins> &
-      Readonly<{ conversion: Readonly<{ state: 'not-settled' }> }>)
-  | (ConsumedWith<SettledHistory, UnavailablePins> &
-      Readonly<{ conversion: Readonly<{ state: 'independent-pins-unavailable' }> }>)
-  | (ConsumedWith<SettledHistory, RetainedPins> &
-      Readonly<{
-        conversion: Readonly<{ state: 'converted'; admission: FrozenBrowserAdmission }>;
-      }>);
-type WorkspaceBinding = Readonly<{
-  caseId: string;
-  repositoryId: RepositoryId;
-  sourceDigest: string;
-}> &
-  (
-    | Readonly<{ state: 'planned' }>
-    | Readonly<{ state: 'provisioning' }>
-    | Readonly<{ state: 'ready'; baseRevision: GitRevision }>
-    | Readonly<{ state: 'uncertain'; reason: string }>
-  );
-type ActionSourceAuthority = Readonly<{
-  action: Readonly<Action>;
-  kind: Check['kind'];
-  workerIntent?: WorkerIntent;
-}> &
-  (
-    | Readonly<{ state: 'selecting'; expected: WorkspaceCheckpoint }>
-    | Readonly<{ state: 'selected'; frozen: FrozenRevision }>
-    | Readonly<{ state: 'settled'; frozen: FrozenRevision }>
-    | Readonly<{ state: 'interrupted'; reason: string; frozen: FrozenRevision | null }>
-  );
-type ActionSource = ActionSourceAuthority &
-  Readonly<{
-    workerExecutionFacts?: WorkerExecutionFacts;
-  }>;
-type WorkerExecutionCapture = Readonly<{
-  source: Extract<ActionSourceAuthority, { state: 'selected' }> &
-    Readonly<{ workerIntent: WorkerIntent }>;
-  binding: WorkerJournalBinding;
-}>;
 type Options = {
   directory: string;
   policy: { project: string; environment: string; repository: string };
@@ -232,11 +92,7 @@ export class Controller {
   private queue: Promise<unknown> = Promise.resolve();
   private closing = false;
   private closure?: Promise<void>;
-  private workerScopes = new Map<Action, WorkerExecutionScope>();
-  private workerDrains = new Set<Promise<void>>();
-  private workerDrainFailed = false;
   private nativeDrainFailed = false;
-  private workerInspections = new Set<Promise<unknown>>();
   private starting = true;
   private tickScheduled = false;
   private polling = false;
@@ -244,9 +100,7 @@ export class Controller {
   private pollAbort?: AbortController;
   private sequence = 0;
   private allowance: number;
-  private workspaces?: WorkspaceStore;
-  private workspaceQueue: Promise<unknown> = Promise.resolve();
-  private sourceDigest?: string;
+  private validation: Validation;
   private completions = new WeakMap<
     Action,
     Pick<Case, 'epoch' | 'attempt' | 'status' | 'version'>
@@ -256,6 +110,32 @@ export class Controller {
     this.directory = directory;
     this.db = db;
     this.workflow = new WorkflowGate(db);
+    this.validation = new Validation(directory, db, options, {
+      transaction: (work) => this.transaction(work),
+      closing: () => this.closing,
+      hasCases: () => !!this.db.prepare('SELECT id FROM cases LIMIT 1').get(),
+      getCase: (id) => this.get(id),
+      actionRecord: (caseId, actionId) => {
+        const row = this.db
+          .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
+          .get(actionId, caseId);
+        return row ? String(row.value) : undefined;
+      },
+      park: (id, reason) => {
+        const c = this.get(id);
+        if (c.status === 'terminal') {
+          c.warning = reason;
+          c.version++;
+        } else if (c.status === 'paused' || c.status === 'pause-requested') {
+          c.reason = reason;
+          c.version++;
+        } else this.attention(c, reason);
+        this.save(c);
+      },
+      workerDrained: () => this.settleWorkflow(),
+      authorize: (id, action, signal) => this.checkAllowance(id, action, signal),
+      stop: (id, action, reason) => this.stopCheck(id, action, reason),
+    });
     this.options = options;
     let last = 0;
     this.clock = () => {
@@ -270,75 +150,7 @@ export class Controller {
   }
   static async open(options: Options) {
     options = { ...options };
-    if (options.offlineWorkerConsumption !== undefined && options.offlineWorkerConsumption !== true)
-      fail('invalid-offline-worker-consumption');
-    if (
-      options.offlineWorkerConsumption &&
-      (!options.offlineWorkspace ||
-        !options.offlineWorkerJournal ||
-        !options.offlineWorkerAcceptance)
-    )
-      fail('offline-worker-consumption-configuration-required');
-    if (options.offlineWorkerAcceptance !== undefined && options.offlineWorkerAcceptance !== true)
-      fail('invalid-offline-worker-acceptance');
-    if (
-      options.offlineWorkerAcceptance &&
-      (!options.offlineWorkspace || !options.offlineWorkerJournal)
-    )
-      fail('offline-worker-acceptance-configuration-required');
-    if (options.offlineWorkerJournal !== undefined) {
-      const journal = options.offlineWorkerJournal;
-      if (
-        !journal ||
-        typeof journal !== 'object' ||
-        Array.isArray(journal) ||
-        !options.offlineWorkspace ||
-        !hasFields(journal, ['directory', 'ownerId', 'configurationDigest']) ||
-        !text(journal.directory, 4096) ||
-        !uuid(journal.ownerId) ||
-        journal.ownerId !== journal.ownerId.toLowerCase()
-      )
-        fail('invalid-offline-worker-journal');
-      options.offlineWorkerJournal = {
-        directory: resolve(journal.directory),
-        ownerId: journal.ownerId,
-        configurationDigest: sha256(journal.configurationDigest),
-      };
-    }
-    if (options.offlineWorkspace) {
-      const offline = options.offlineWorkspace;
-      const workerScenarioId = offline.workerScenarioId;
-      if (
-        workerScenarioId !== undefined &&
-        workerScenarioId !== 'synthetic-click-v1' &&
-        workerScenarioId !== 'profile-name-v1' &&
-        workerScenarioId !== 'fixture-profile-v1' &&
-        workerScenarioId !== 'fixture-cart-v1'
-      )
-        fail('invalid-offline-worker-scenario');
-      if (workerScenarioId !== undefined && !options.offlineWorkerJournal)
-        fail('offline-worker-scenario-journal-required');
-      if (!Array.isArray(offline.baseline) || offline.baseline.length > workspaceLimits.files)
-        fail('workspace-size-limit');
-      options = {
-        ...options,
-        offlineWorkspace: Object.freeze({
-          workerScenarioId: workerScenarioId ?? 'synthetic-click-v1',
-          repositoryId: repositoryId(offline.repositoryId),
-          regressionDirectory: virtualPath(offline.regressionDirectory),
-          baseline: offline.baseline.map((file) => {
-            if (
-              !file ||
-              !hasFields(file, ['virtualPath', 'bytes']) ||
-              !(file.bytes instanceof Uint8Array) ||
-              file.bytes.byteLength > workspaceLimits.fileBytes
-            )
-              return fail('workspace-file-size-limit');
-            return { virtualPath: virtualPath(file.virtualPath), bytes: Buffer.from(file.bytes) };
-          }),
-        }),
-      };
-    }
+    options = { ...options, ...normalizeValidationOptions(options) };
     const directory = resolve(options.directory);
     if (
       !Number.isSafeInteger(options.capacity ?? 1) ||
@@ -390,8 +202,7 @@ export class Controller {
       if (db.prepare("SELECT value FROM metadata WHERE key='schema'").get()?.value !== '1')
         fail('unsupported-schema');
       controller = new Controller(directory, db, options);
-      await controller.openWorkspaces();
-      await controller.openWorkerJournalBinding();
+      await controller.validation.open();
       await controller.recover();
       controller.starting = false;
       controller.schedule();
@@ -401,689 +212,31 @@ export class Controller {
         await Promise.allSettled(
           [...controller.runtimes.values()].map(async (p) => (await p).close()),
         );
-      await Promise.allSettled([controller?.workspaces?.close()]);
+      await Promise.allSettled([controller?.validation.close()]);
       db?.close();
       openDirectories.delete(directory);
       throw error;
     }
   }
-  private async openWorkspaces() {
-    const row = this.db.prepare("SELECT value FROM metadata WHERE key='offline_workspace'").get();
-    const offline = this.options.offlineWorkspace;
-    if (!offline) {
-      if (
-        row ||
-        this.db.prepare('SELECT case_id FROM workspace_bindings LIMIT 1').get() ||
-        this.db.prepare('SELECT action_id FROM action_sources LIMIT 1').get()
-      )
-        fail('offline-workspace-required');
-      return;
-    }
-    this.sourceDigest = offlineSourceDigest(offline);
-    if (row) {
-      const saved = JSON.parse(String(row.value));
-      if (
-        !saved ||
-        !hasFields(saved, ['version', 'sourceDigest', 'state']) ||
-        saved.version !== 1 ||
-        saved.sourceDigest !== this.sourceDigest ||
-        !['opening', 'ready'].includes(saved.state)
-      )
-        fail('offline-workspace-configuration-mismatch');
-    } else {
-      if (this.db.prepare('SELECT id FROM cases LIMIT 1').get())
-        fail('offline-workspace-migration-required');
-      this.db.prepare('INSERT INTO metadata VALUES (?,?)').run(
-        'offline_workspace',
-        JSON.stringify({
-          version: 1,
-          sourceDigest: this.sourceDigest,
-          state: 'opening',
-        }),
-      );
-    }
-    const directory = join(this.directory, 'workspaces');
-    if (!row) await mkdir(directory, { mode: 0o700 });
-    else {
-      for (const name of ['workspace-owner', 'journal.sqlite']) {
-        const stat = await lstat(join(directory, name));
-        if (!stat.isFile() || stat.isSymbolicLink()) fail('offline-workspace-store-missing');
-      }
-    }
-    this.workspaces = await WorkspaceStore.open({
-      directory,
-      regressionDirectory: offline.regressionDirectory,
-      fault: (point, id) => this.options.fault?.(`workspace-${point}`, id),
-    });
-    this.db.prepare("UPDATE metadata SET value=? WHERE key='offline_workspace'").run(
-      JSON.stringify({
-        version: 1,
-        sourceDigest: this.sourceDigest,
-        state: 'ready',
-      }),
-    );
-  }
-  private async workerInventory(binding: WorkerJournalBinding): Promise<RecoveryInventory> {
-    const journal = await FrozenBrowserValidator.open({
-      directory: binding.directory,
-      workspace: this.workspaces!,
-      mode: 'journal-only',
-      expectedIdentity: {
-        ownerId: binding.ownerId,
-        configurationDigest: sha256(binding.configurationDigest),
-      },
-    });
-    try {
-      return await journal.inventory();
-    } finally {
-      await journal.close();
-    }
-  }
-  private async openWorkerJournalBinding() {
-    const row = this.db
-      .prepare("SELECT value FROM metadata WHERE key='offline_worker_journal'")
-      .get();
-    const configured = this.options.offlineWorkerJournal;
-    if (!configured) {
-      if (row) fail('offline-worker-journal-required');
-      return;
-    }
-    const binding: WorkerJournalBinding = { version: 1, ...configured };
-    if (row && digest(JSON.parse(String(row.value))) !== digest(binding))
-      fail('offline-worker-journal-configuration-mismatch');
-    await this.workerInventory(binding);
-    if (!row)
-      this.db
-        .prepare('INSERT INTO metadata VALUES (?,?)')
-        .run('offline_worker_journal', JSON.stringify(binding));
-  }
   inspectWorkerAssociation(id: string, actionId: string): Promise<WorkerAssociationObservation> {
-    const inspection = this.readWorkerAssociation(id, actionId);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
-  }
-  private async readWorkerAssociation(
-    id: string,
-    actionId: string,
-  ): Promise<WorkerAssociationObservation> {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const reading = await this.workspaceSerial(async () => {
-      for (const scope of this.workerScopes.values()) {
-        const inventory = scope.inventory();
-        if (inventory) return { inventory };
-      }
-      return {
-        inventory: Promise.resolve(await this.workerInventory({ version: 1, ...configured })),
-      };
-    });
-    const inventory = await reading.inventory;
-    const source = this.source(id, actionId);
-    const intent = source.workerIntent;
-    if (!intent) return { state: 'unrecorded' };
-    const runs = inventory.runs.filter(
-      (run) =>
-        run.request.action.caseId === intent.request.action.caseId &&
-        run.request.action.actionId === intent.request.action.actionId &&
-        run.request.action.epoch === intent.request.action.epoch,
-    );
-    if (runs.length === 0) return structuredClone({ state: 'absent', intent });
-    const run = runs[0];
-    if (
-      runs.length !== 1 ||
-      !isDeepStrictEqual(run.request, intent.request) ||
-      digest(run.request) !== intent.requestDigest ||
-      digest(intent.request) !== intent.requestDigest ||
-      run.requestDigest !== intent.requestDigest ||
-      run.configurationDigest !== configured.configurationDigest
-    )
-      return structuredClone({ state: 'conflict', intent, runs });
-    return structuredClone({ state: 'matched', intent, run });
-  }
-  private workerJournalBinding(): WorkerJournalBinding {
-    const row = this.db
-      .prepare("SELECT value FROM metadata WHERE key='offline_worker_journal'")
-      .get();
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const binding = row ? JSON.parse(String(row.value)) : fail('invalid-worker-journal-binding');
-    if (
-      !binding ||
-      !hasFields(binding, ['version', 'directory', 'ownerId', 'configurationDigest']) ||
-      !isDeepStrictEqual(binding, { version: 1, ...configured })
-    )
-      fail('invalid-worker-journal-binding');
-    return binding;
-  }
-  private retainWorkerExecutionFacts(
-    capture: WorkerExecutionCapture,
-    observation: FrozenBrowserAdmissionObservation,
-  ): undefined {
-    this.transaction(() => {
-      const original = capture.source;
-      const current = this.source(original.action.caseId, original.action.id);
-      const binding = this.workerJournalBinding();
-      if (
-        !isDeepStrictEqual(binding, capture.binding) ||
-        current.state === 'selecting' ||
-        !current.frozen ||
-        !isDeepStrictEqual(current.action, original.action) ||
-        current.kind !== original.kind ||
-        !isDeepStrictEqual(current.frozen, original.frozen) ||
-        !isDeepStrictEqual(current.workerIntent, original.workerIntent)
-      )
-        fail('worker-execution-facts-conflict');
-      const facts = validateLiveWorkerExecutionFacts(capture, observation);
-      if (current.workerExecutionFacts) {
-        if (!isDeepStrictEqual(current.workerExecutionFacts, facts))
-          fail('worker-execution-facts-conflict');
-        return;
-      }
-      this.db
-        .prepare('UPDATE action_sources SET value=? WHERE action_id=?')
-        .run(JSON.stringify({ ...current, workerExecutionFacts: facts }), original.action.id);
-    });
+    return this.validation.inspectWorkerAssociation(id, actionId);
   }
   inspectWorkerExecutionFacts(id: string, actionId: string): WorkerExecutionFactsObservation {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const source = this.source(id, actionId);
-    if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    return this.workerExecutionFactsObservation(source, this.workerJournalBinding());
-  }
-  private workerExecutionFactsObservation(
-    source: ActionSource,
-    binding: WorkerJournalBinding,
-  ): WorkerExecutionFactsObservation {
-    if (!source.workerIntent) return { state: 'unavailable', reason: 'no-worker-intent' };
-    if (!source.workerExecutionFacts)
-      return { state: 'unavailable', reason: 'not-retained-by-controller' };
-    return structuredClone({
-      state: 'retained',
-      provenance: 'controller-live-consumption',
-      intent: source.workerIntent,
-      binding,
-      facts: source.workerExecutionFacts,
-    });
+    return this.validation.inspectWorkerExecutionFacts(id, actionId);
   }
   /** Correlates retained intent with historical data, not independent execution authority. */
   inspectWorkerConsumedHistory(
     id: string,
     actionId: string,
   ): Promise<WorkerConsumedHistoryObservation> {
-    const inspection = this.readWorkerConsumedHistory(id, actionId);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
+    return this.validation.inspectWorkerConsumedHistory(id, actionId);
   }
   /** Offline scenario observations, never a receipt or current authority. */
   inspectWorkerConsumedAdmission(
     id: string,
     actionId: string,
   ): Promise<WorkerConsumedAdmissionObservation> {
-    const history = this.inspectWorkerConsumedHistory(id, actionId);
-    const inspection = history.then(consumedAdmissionObservation);
-    this.workerInspections.add(inspection);
-    void inspection.finally(() => this.workerInspections.delete(inspection)).catch(() => {});
-    return inspection;
-  }
-  private async readWorkerConsumedHistory(
-    id: string,
-    actionId: string,
-  ): Promise<WorkerConsumedHistoryObservation> {
-    if (!uuid(id) || !uuid(actionId)) fail('invalid-worker-association-id');
-    if (this.closing) fail('controller-closed');
-    const configured = this.options.offlineWorkerJournal ?? fail('offline-worker-journal-required');
-    const binding = { ...configured };
-    const source = this.source(id, actionId);
-    if (!source.workerIntent) return { state: 'unrecorded' };
-    const intent = structuredClone(source.workerIntent);
-    const independentExecutionPins = this.workerExecutionFactsObservation(
-      source,
-      this.workerJournalBinding(),
-    );
-    return this.workspaceSerial(async (): Promise<WorkerConsumedHistoryObservation> => {
-      if (this.workerScopes.size !== 0) fail('worker-history-busy');
-      const selected = await FrozenBrowserValidator.readHistoricalSelection({
-        directory: binding.directory,
-        expectedIdentity: {
-          ownerId: binding.ownerId,
-          configurationDigest: sha256(binding.configurationDigest),
-        },
-        action: intent.request.action,
-      });
-      if (!selected) return structuredClone({ state: 'absent', intent });
-      const observed = selected.kind === 'legacy-execution' ? selected : selected.acceptance;
-      if (
-        !isDeepStrictEqual(observed.request, intent.request) ||
-        digest(observed.request) !== intent.requestDigest ||
-        digest(intent.request) !== intent.requestDigest ||
-        observed.requestDigest !== intent.requestDigest ||
-        observed.configurationDigest !== binding.configurationDigest
-      )
-        return structuredClone({
-          state: 'conflict',
-          intent,
-          reason: 'request-mismatch',
-          observed: { provenance: 'worker-journal', value: selected },
-        });
-      if (selected.kind === 'legacy-execution')
-        return structuredClone({
-          state: 'conflict',
-          intent,
-          reason: 'legacy-execution',
-          observed: { provenance: 'worker-journal', value: selected },
-        });
-      return structuredClone({
-        intent,
-        acceptance: { provenance: 'worker-journal', value: selected.acceptance },
-        independentExecutionPins,
-        ...(selected.kind === 'consumed'
-          ? {
-              state: 'consumed',
-              history: { provenance: 'worker-journal' as const, value: selected.history },
-            }
-          : { state: 'accepted-unconsumed' }),
-      });
-    });
-  }
-  private workspaceSerial<T>(work: () => Promise<T>): Promise<T> {
-    if (this.closing) return Promise.reject(new ControlError('controller-closed'));
-    const next = this.workspaceQueue.then(work);
-    this.workspaceQueue = next.catch(() => {});
-    return next;
-  }
-  private saveBinding(binding: WorkspaceBinding) {
-    this.db
-      .prepare(
-        'INSERT INTO workspace_bindings VALUES (?,?) ON CONFLICT(case_id) DO UPDATE SET value=excluded.value',
-      )
-      .run(binding.caseId, JSON.stringify(binding));
-  }
-  private binding(id: string): WorkspaceBinding {
-    const row = this.db.prepare('SELECT value FROM workspace_bindings WHERE case_id=?').get(id);
-    const b: WorkspaceBinding = row
-      ? JSON.parse(String(row.value))
-      : fail('workspace-binding-missing');
-    if (
-      !b ||
-      b.caseId !== id ||
-      !uuid(b.caseId) ||
-      b.repositoryId !== this.options.offlineWorkspace?.repositoryId ||
-      b.sourceDigest !== this.sourceDigest ||
-      !['planned', 'provisioning', 'ready', 'uncertain'].includes(b.state)
-    )
-      fail('invalid-workspace-binding');
-    repositoryId(b.repositoryId);
-    if (
-      !hasFields(b, [
-        'caseId',
-        'repositoryId',
-        'sourceDigest',
-        'state',
-        ...(b.state === 'ready' ? ['baseRevision'] : b.state === 'uncertain' ? ['reason'] : []),
-      ])
-    )
-      fail('invalid-workspace-binding');
-    if (b.state === 'ready') gitRevision(b.baseRevision);
-    if (b.state === 'uncertain' && !text(b.reason, 512)) fail('invalid-workspace-binding');
-    return b;
-  }
-  private workspaceReady(id: string): boolean {
-    return !this.options.offlineWorkspace || this.binding(id).state === 'ready';
-  }
-  private parkWorkspace(id: string, error: unknown) {
-    const reason = error instanceof ControlError ? error.code : 'workspace-recovery-failed';
-    this.transaction(() => {
-      this.saveBinding({
-        caseId: id,
-        repositoryId: this.options.offlineWorkspace!.repositoryId,
-        sourceDigest: this.sourceDigest!,
-        state: 'uncertain',
-        reason,
-      });
-      const c = this.get(id);
-      if (c.status === 'terminal') {
-        c.warning = reason;
-        c.version++;
-      } else if (c.status === 'paused' || c.status === 'pause-requested') {
-        c.reason = reason;
-        c.version++;
-      } else this.attention(c, reason);
-      this.save(c);
-    });
-  }
-  private async ensureWorkspace(id: string) {
-    if (!this.options.offlineWorkspace) return;
-    await this.workspaceSerial(async () => {
-      try {
-        const binding = this.binding(id);
-        if (binding.state === 'uncertain') return;
-        let workspace;
-        if (binding.state === 'planned') {
-          this.saveBinding({ ...binding, state: 'provisioning' });
-          this.options.fault?.('after-workspace-provision-intent', id);
-          workspace = await this.workspaces!.provision({
-            caseId: caseId(id),
-            repositoryId: binding.repositoryId,
-            baseline: this.options.offlineWorkspace!.baseline,
-          });
-          this.options.fault?.('after-workspace-provision-effect', id);
-        } else workspace = await this.workspaces!.inspect(caseId(id));
-        if (
-          workspace.caseId !== id ||
-          workspace.repositoryId !== binding.repositoryId ||
-          workspace.state !== 'ready'
-        )
-          return fail('workspace-binding-not-ready');
-        if (binding.state === 'ready') {
-          if (workspace.baseRevision !== binding.baseRevision) fail('workspace-base-mismatch');
-        } else {
-          if (
-            workspace.checkpoint.revision !== workspace.baseRevision ||
-            workspace.checkpoint.sequence !== 0
-          )
-            fail('workspace-provisioning-uncertain');
-          const frozen = await this.workspaces!.freeze(caseId(id), workspace.baseRevision);
-          const baseline = await this.workspaces!.readFrozen(frozen, new AbortController().signal);
-          if (
-            offlineSourceDigest({ ...this.options.offlineWorkspace!, baseline }) !==
-            binding.sourceDigest
-          )
-            fail('workspace-initial-source-mismatch');
-          this.saveBinding({ ...binding, state: 'ready', baseRevision: workspace.baseRevision });
-        }
-      } catch (error) {
-        this.parkWorkspace(id, error);
-      }
-    });
-  }
-  private saveSource(source: ActionSource) {
-    this.db
-      .prepare(
-        'INSERT INTO action_sources VALUES (?,?,?) ON CONFLICT(action_id) DO UPDATE SET value=excluded.value',
-      )
-      .run(source.action.id, source.action.caseId, JSON.stringify(source));
-  }
-  private source(id: string, actionId: string): ActionSource {
-    const row = this.db
-      .prepare('SELECT case_id,value FROM action_sources WHERE action_id=?')
-      .get(actionId);
-    const s: ActionSource = row ? JSON.parse(String(row.value)) : fail('action-source-missing');
-    if (
-      !s ||
-      row!.case_id !== id ||
-      s.action?.caseId !== id ||
-      s.action.id !== actionId ||
-      !['baseline', 'checkpoint', 'unit', 'regression', 'build', 'browser'].includes(s.kind) ||
-      !['selecting', 'selected', 'settled', 'interrupted'].includes(s.state)
-    )
-      fail('invalid-action-source');
-    if (
-      !hasFields(s, [
-        'action',
-        'kind',
-        'state',
-        ...(s.workerIntent === undefined ? [] : ['workerIntent']),
-        ...(Object.hasOwn(s, 'workerExecutionFacts') ? ['workerExecutionFacts'] : []),
-        ...(s.state === 'selecting'
-          ? ['expected']
-          : s.state === 'interrupted'
-            ? ['reason', 'frozen']
-            : ['frozen']),
-      ])
-    )
-      fail('invalid-action-source');
-    validateSourceAction(s.action, this.get(id));
-    if (s.state === 'selecting') {
-      const e = s.expected;
-      if (
-        !e ||
-        !hasFields(e, ['revision', 'tree', 'manifestDigest', 'sequence']) ||
-        !Number.isSafeInteger(e.sequence) ||
-        e.sequence < 0 ||
-        e.sequence > workspaceLimits.receipts
-      )
-        fail('invalid-action-source');
-      gitRevision(e.revision);
-      gitRevision(e.tree);
-      sha256(e.manifestDigest);
-    } else if (s.frozen !== null) {
-      if (s.frozen?.caseId !== id || !hasFields(s.frozen, ['caseId', 'revision', 'manifestDigest']))
-        fail('foreign-action-source');
-      gitRevision(s.frozen.revision);
-      sha256(s.frozen.manifestDigest);
-    } else if (s.state !== 'interrupted') fail('invalid-action-source');
-    if (s.state === 'interrupted' && !text(s.reason, 512)) fail('invalid-action-source');
-    if (s.workerIntent !== undefined) {
-      const intent = s.workerIntent;
-      if (
-        !this.options.offlineWorkerJournal ||
-        !intent ||
-        !hasFields(intent, ['request', 'requestDigest']) ||
-        s.state === 'selecting' ||
-        !s.frozen ||
-        (s.kind !== 'baseline' && s.kind !== 'browser')
-      )
-        return fail('invalid-worker-intent');
-      const request = frozenBrowserRequest(intent.request);
-      if (
-        digest(request) !== intent.requestDigest ||
-        digest(request.frozen) !== digest(s.frozen) ||
-        request.action.caseId !== s.action.caseId ||
-        request.action.actionId !== s.action.id ||
-        request.action.epoch !== s.action.epoch ||
-        request.role !== (s.kind === 'baseline' ? 'baseline' : 'candidate') ||
-        request.allowanceMs > s.action.limitMs
-      )
-        fail('invalid-worker-intent');
-    }
-    if (Object.hasOwn(s, 'workerExecutionFacts')) {
-      if (!s.workerIntent) return fail('invalid-worker-execution-facts');
-      validateRetainedWorkerExecutionFacts(s.workerExecutionFacts, s.workerIntent);
-    }
-    return s;
-  }
-  private captureConsumedCheckAuthority(id: string, supplied: Action, signal: AbortSignal) {
-    const action = structuredClone(supplied);
-    const capture = () => {
-      const { c } = this.checkAllowance(id, action, signal);
-      const source = this.source(id, action.id);
-      if (
-        source.state !== 'selected' ||
-        !sameAction(source.action, action) ||
-        (source.kind !== 'baseline' && source.kind !== 'browser') ||
-        !source.workerIntent ||
-        !source.workerExecutionFacts
-      )
-        return fail('consumed-check-authority-unavailable');
-      const workspace = this.binding(id);
-      const revision =
-        source.kind === 'baseline'
-          ? (c.base ?? (workspace.state === 'ready' ? workspace.baseRevision : null))
-          : c.candidate;
-      if (!revision || source.frozen.revision !== revision) fail('consumed-check-revision-changed');
-      const binding = this.workerJournalBinding();
-      const anchor: NativeExecutionAnchor = {
-        action,
-        kind: source.kind,
-        frozen: source.frozen,
-        intent: source.workerIntent,
-        binding: {
-          version: 1,
-          ownerId: binding.ownerId,
-          configurationDigest: binding.configurationDigest,
-        },
-        facts: source.workerExecutionFacts,
-      };
-      return structuredClone({ anchor, source, binding });
-    };
-    const original = capture();
-    return {
-      anchor: structuredClone(original.anchor),
-      assertCurrent: () => {
-        if (!isDeepStrictEqual(capture(), original)) fail('consumed-check-authority-changed');
-      },
-    };
-  }
-  private sourceAuthority(id: string, action: Action, signal: AbortSignal, live: () => boolean) {
-    if (!live()) fail('action-source-revoked');
-    const { c } = this.checkAllowance(id, action, signal);
-    if (c.status !== 'running') fail('check-dispatch-denied');
-    return c;
-  }
-  private async selectActionSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<OfflineActionWorkspace> {
-    return this.workspaceSerial(async () => {
-      this.sourceAuthority(id, action, signal, live);
-      if (this.db.prepare('SELECT action_id FROM action_sources WHERE action_id=?').get(action.id))
-        fail('action-source-already-selected');
-      const workspace = await this.workspaces!.inspect(caseId(id)).catch((error) => {
-        this.parkWorkspace(id, error);
-        throw error;
-      });
-      this.sourceAuthority(id, action, signal, live);
-      const binding = this.binding(id);
-      if (
-        binding.state !== 'ready' ||
-        workspace.state !== 'ready' ||
-        workspace.repositoryId !== binding.repositoryId ||
-        workspace.baseRevision !== binding.baseRevision
-      ) {
-        this.parkWorkspace(id, new ControlError('workspace-binding-not-ready'));
-        return fail('workspace-binding-not-ready');
-      }
-      this.saveSource({
-        action: { ...action },
-        kind,
-        state: 'selecting',
-        expected: workspace.checkpoint,
-      });
-      this.options.fault?.('after-source-selection-intent', id);
-      const frozen = await this.workspaces!.freeze(caseId(id), workspace.checkpoint.revision).catch(
-        (error) => {
-          this.parkWorkspace(id, error);
-          throw error;
-        },
-      );
-      this.options.fault?.('after-source-freeze', id);
-      this.sourceAuthority(id, action, signal, live);
-      this.saveSource({ action: { ...action }, kind, state: 'selected', frozen });
-      this.options.fault?.('after-source-selection-receipt', id);
-      return Object.freeze({
-        selection: Object.freeze({ ...frozen }),
-        readSelected: () => this.readSelectedSource(id, action, kind, signal, live),
-        edit: (expected: GitRevision, input: Omit<BrokerEdit, 'requestId'>) =>
-          this.editActionSource(id, action, kind, expected, input, signal, live),
-      });
-    });
-  }
-  private selectedSource(id: string, action: Action, kind: Check['kind']) {
-    const source = this.source(id, action.id);
-    if (source.state !== 'selected' || source.kind !== kind || !sameAction(source.action, action))
-      return fail('action-source-not-selected');
-    return source.frozen;
-  }
-  private async readSelectedSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<readonly BaselineFile[]> {
-    return this.workspaceSerial(async () => {
-      this.sourceAuthority(id, action, signal, live);
-      let files: readonly BaselineFile[];
-      try {
-        files = await this.workspaces!.readFrozen(this.selectedSource(id, action, kind), signal);
-      } catch (error) {
-        if (!signal.aborted && !this.closing) this.parkWorkspace(id, error);
-        throw error;
-      }
-      this.sourceAuthority(id, action, signal, live);
-      return files;
-    });
-  }
-  private async editActionSource(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    expected: GitRevision,
-    input: Omit<BrokerEdit, 'requestId'>,
-    signal: AbortSignal,
-    live: () => boolean,
-  ): Promise<SavedReceipt> {
-    if (
-      !input ||
-      !hasFields(input, ['virtualPath', 'expectedHash', 'bytes']) ||
-      !(input.bytes instanceof Uint8Array) ||
-      input.bytes.byteLength > workspaceLimits.fileBytes
-    )
-      return fail('workspace-file-size-limit');
-    const copied: BrokerEdit = {
-      virtualPath: input.virtualPath,
-      expectedHash: input.expectedHash,
-      bytes: Buffer.from(input.bytes),
-      requestId: requestId(randomUUID()),
-    };
-    return this.workspaceSerial(async () => {
-      if (this.sourceAuthority(id, action, signal, live).phase !== 'implementation')
-        fail('workspace-edit-phase-denied');
-      this.selectedSource(id, action, kind);
-      let receipt: SavedReceipt;
-      try {
-        receipt = await this.workspaces!.edit(caseId(id), expected, copied);
-      } catch (error) {
-        const workspace = await this.workspaces!.inspect(caseId(id)).catch(() => null);
-        if (!workspace || workspace.state !== 'ready') this.parkWorkspace(id, error);
-        throw error;
-      }
-      this.options.fault?.('after-source-edit-effect', id);
-      this.sourceAuthority(id, action, signal, live);
-      return receipt;
-    });
-  }
-  private async recoverSources(id: string) {
-    if (!this.options.offlineWorkspace) return;
-    try {
-      for (const row of this.db
-        .prepare('SELECT action_id FROM action_sources WHERE case_id=?')
-        .all(id)) {
-        const s = this.source(id, String(row.action_id));
-        const live = this.db
-          .prepare('SELECT value FROM actions WHERE id=? AND case_id=?')
-          .get(s.action.id, id);
-        if (s.state === 'selecting' || s.state === 'selected')
-          this.saveSource({
-            action: s.action,
-            kind: s.kind,
-            ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
-            ...(s.workerExecutionFacts ? { workerExecutionFacts: s.workerExecutionFacts } : {}),
-            state: 'interrupted',
-            reason: 'interrupted-source-selection',
-            frozen: s.state === 'selected' ? s.frozen : null,
-          });
-        if (live && !sameAction(s.action, JSON.parse(String(live.value))))
-          fail('invalid-action-source');
-        if ((s.state === 'selecting' || s.state === 'selected') && !live)
-          fail('orphan-action-source');
-      }
-      for (const row of this.db
-        .prepare('SELECT action_id FROM action_sources WHERE case_id=?')
-        .all(id)) {
-        const s = this.source(id, String(row.action_id));
-        if (s.state !== 'selecting' && s.frozen)
-          await this.workspaces!.readFrozen(s.frozen, new AbortController().signal);
-      }
-    } catch (error) {
-      this.parkWorkspace(id, error);
-    }
+    return this.validation.inspectWorkerConsumedAdmission(id, actionId);
   }
   private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -1148,15 +301,7 @@ export class Controller {
         'INSERT INTO cases VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
       )
       .run(c.id, c.issueKey, JSON.stringify(c));
-    for (const [action, scope] of this.workerScopes)
-      if (
-        action.caseId === c.id &&
-        (c.status !== 'running' ||
-          c.epoch !== action.epoch ||
-          c.native !== 'ready' ||
-          c.remainingMs <= 0)
-      )
-        this.revokeWorkerScope(action, scope);
+    this.validation.caseChanged(c);
   }
   private charge(c: Case, now = this.clock()) {
     if (c.accountedAt !== null) {
@@ -1221,13 +366,7 @@ export class Controller {
       simulated: true,
     };
     this.save(c);
-    if (this.options.offlineWorkspace)
-      this.saveBinding({
-        caseId: c.id,
-        repositoryId: this.options.offlineWorkspace.repositoryId,
-        sourceDigest: this.sourceDigest!,
-        state: 'planned',
-      });
+    this.validation.planWorkspace(c.id);
     this.db
       .prepare(
         'INSERT INTO guards VALUES (?,?) ON CONFLICT(issue_key) DO UPDATE SET owner=excluded.owner',
@@ -1296,7 +435,7 @@ export class Controller {
             if (
               c.status !== 'paused' ||
               c.native !== 'ready' ||
-              !this.workspaceReady(c.id) ||
+              !this.validation.ready(c.id) ||
               c.remainingMs <= 0
             )
               fail('cannot-continue');
@@ -1307,7 +446,7 @@ export class Controller {
             if (
               c.status !== 'needs-attention' ||
               c.native !== 'ready' ||
-              !this.workspaceReady(c.id)
+              !this.validation.ready(c.id)
             )
               fail('cannot-retry');
             c.status = 'queued';
@@ -1427,14 +566,13 @@ export class Controller {
             ...(this.options.readFixture
               ? { readFixture: (signal: AbortSignal) => this.options.readFixture!(id, signal) }
               : {}),
-            check: (action, kind, signal) => this.dispatchCheck(id, action, kind, signal),
-            validateCheckAction: (action) => this.validateCheckAction(id, action),
-            captureConsumedCheckAuthority: (action, signal) =>
-              this.captureConsumedCheckAuthority(id, action, signal),
             fault: (point) => this.options.fault?.(point, id),
             changed: this.changed,
           },
           store,
+          {
+            runCheck: (action, kind, signal) => this.validation.runCheck(id, action, kind, signal),
+          },
         );
       })();
       this.runtimes.set(id, pending);
@@ -1445,7 +583,7 @@ export class Controller {
     return this.runtimes.get(id)!;
   }
   private async provision(id: string) {
-    await this.ensureWorkspace(id);
+    await this.validation.provision(id);
     const c = this.get(id);
     if (c.native !== 'provisioning') return;
     this.options.fault?.('before-native-provision', id);
@@ -1484,7 +622,7 @@ export class Controller {
       if (
         c.status !== 'running' ||
         c.native !== 'ready' ||
-        !this.workspaceReady(id) ||
+        !this.validation.ready(id) ||
         c.remainingMs <= 0
       )
         fail('dispatch-denied');
@@ -1530,7 +668,7 @@ export class Controller {
       c.epoch !== action.epoch ||
       !['running', 'pause-requested'].includes(c.status) ||
       c.native !== 'ready' ||
-      !this.workspaceReady(id)
+      !this.validation.ready(id)
     )
       return fail('check-dispatch-denied');
     const deadlineAt = actionDeadlineAt(action);
@@ -1572,18 +710,6 @@ export class Controller {
       c.version === completion.version
     );
   }
-  private validateCheckAction(id: string, action: Action) {
-    try {
-      this.checkAllowance(id, action);
-    } catch (error) {
-      this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-      throw error;
-    }
-  }
   private stopCheck(id: string, action: Action, reason: string): CheckExecution {
     if (this.closing) return { type: 'uncertain' };
     const stopped = this.transaction(() => {
@@ -1605,334 +731,6 @@ export class Controller {
     }
     return { type: 'uncertain' };
   }
-  private async dispatchCheck(
-    id: string,
-    action: Action,
-    kind: Check['kind'],
-    signal: AbortSignal,
-  ): Promise<DispatchedCheckExecution> {
-    let request: AdmittedCheckRequest;
-    let source: OfflineActionWorkspace | undefined;
-    const edits: SavedReceipt[] = [];
-    let live = true;
-    let workerScope: WorkerExecutionScope | undefined;
-    let callbackSettled = false;
-    const consumption: {
-      observation:
-        | { state: 'not-completed' | 'failed' }
-        | { state: 'completed'; value: FrozenBrowserConsumption };
-    } = { observation: { state: 'not-completed' } };
-    const callback = this.options.check;
-    const revoke = () => {
-      live = false;
-      if (workerScope) this.revokeWorkerScope(action, workerScope);
-    };
-    try {
-      this.options.fault?.('before-check-dispatch', id);
-      let allowance = this.checkAllowance(id, action, signal);
-      if (allowance.c.status !== 'running') fail('check-dispatch-denied');
-      if (!callback) return this.stopCheck(id, action, 'validation-not-configured');
-      if (this.options.offlineWorkspace) {
-        source = await this.selectActionSource(id, action, kind, signal, () => live);
-        if (kind === 'checkpoint') {
-          const selected = source;
-          source = Object.freeze({
-            ...selected,
-            edit: async (expected, input) => {
-              const receipt = await selected.edit(expected, input);
-              edits.push(structuredClone(receipt));
-              return receipt;
-            },
-          });
-        }
-        allowance = this.checkAllowance(id, action, signal);
-      }
-      const { c, remainingMs } = allowance;
-      if (c.status !== 'running') fail('check-dispatch-denied');
-      if (this.options.offlineWorkerJournal && (kind === 'baseline' || kind === 'browser')) {
-        const selected = this.source(id, action.id);
-        if (selected.state !== 'selected' || selected.workerIntent)
-          return fail('invalid-worker-intent');
-        const workerRequest = frozenBrowserRequest({
-          frozen: selected.frozen,
-          action: { caseId: id, actionId: action.id, epoch: action.epoch },
-          scenarioId: this.options.offlineWorkspace!.workerScenarioId!,
-          role: kind === 'baseline' ? 'baseline' : 'candidate',
-          allowanceMs: Math.min(60_000, remainingMs),
-        });
-        this.saveSource({
-          ...selected,
-          workerIntent: { request: workerRequest, requestDigest: digest(workerRequest) },
-        });
-        this.options.fault?.('after-worker-intent', id);
-        if (this.options.offlineWorkerAcceptance) {
-          const retained = sourceAuthorityValue(this.source(id, action.id));
-          const assertCurrentAuthority = (): true => {
-            this.sourceAuthority(id, action, signal, () => live);
-            if (!isDeepStrictEqual(sourceAuthorityValue(this.source(id, action.id)), retained))
-              fail('worker-acceptance-source-changed');
-            return true;
-          };
-          if (this.options.offlineWorkerConsumption) {
-            const capture = captureWorkerExecutionAnchor(
-              this.source(id, action.id),
-              this.workerJournalBinding(),
-            );
-            workerScope = new WorkerExecutionScope(
-              workerRequest,
-              () =>
-                this.workspaceSerial(async () => {
-                  assertCurrentAuthority();
-                  const binding = this.options.offlineWorkerJournal!;
-                  return FrozenBrowserValidator.open({
-                    directory: binding.directory,
-                    workspace: this.workspaces!,
-                    mode: 'consumption-only',
-                    expectedIdentity: {
-                      ownerId: binding.ownerId,
-                      configurationDigest: sha256(binding.configurationDigest),
-                    },
-                  });
-                }),
-              () => {
-                assertCurrentAuthority();
-                return this.checkAllowance(id, action, signal).remainingMs;
-              },
-              (observation) => this.retainWorkerExecutionFacts(capture, observation),
-            );
-            this.workerScopes.set(action, workerScope);
-            source = Object.freeze({
-              ...source!,
-              workerAcceptance: Object.freeze({ accept: workerScope.accept }),
-              workerConsumption: Object.freeze({
-                consume: () => {
-                  const observed = workerScope!.consume().then(
-                    (value) => {
-                      if (consumption.observation.state !== 'failed')
-                        consumption.observation = {
-                          state: 'completed',
-                          value: structuredClone(value),
-                        };
-                      return value;
-                    },
-                    (error: unknown) => {
-                      consumption.observation = { state: 'failed' };
-                      throw error;
-                    },
-                  );
-                  void observed.catch(() => {});
-                  return observed;
-                },
-              }),
-            });
-          } else
-            source = Object.freeze({
-              ...source!,
-              workerAcceptance: Object.freeze({
-                accept: () =>
-                  this.workspaceSerial(async () => {
-                    assertCurrentAuthority();
-                    const binding = this.options.offlineWorkerJournal!;
-                    const journal = await FrozenBrowserValidator.open({
-                      directory: binding.directory,
-                      workspace: this.workspaces!,
-                      mode: 'acceptance-only',
-                      expectedIdentity: {
-                        ownerId: binding.ownerId,
-                        configurationDigest: sha256(binding.configurationDigest),
-                      },
-                    });
-                    let accepted: FrozenBrowserAcceptance;
-                    try {
-                      assertCurrentAuthority();
-                      accepted = await journal.accept(workerRequest, assertCurrentAuthority);
-                      assertCurrentAuthority();
-                    } finally {
-                      await journal.close();
-                    }
-                    assertCurrentAuthority();
-                    return accepted;
-                  }),
-              }),
-            });
-        }
-      }
-      const entry = this.checkAllowance(id, action, signal);
-      if (entry.c.status !== 'running') fail('check-dispatch-denied');
-      request = Object.freeze({
-        caseId: id,
-        actionId: action.id,
-        epoch: action.epoch,
-        kind,
-        deadlineAt: entry.deadlineAt,
-        remainingMs: entry.remainingMs,
-        signal,
-      });
-    } catch (error) {
-      revoke();
-      return this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-    }
-    let execution: CheckCallbackResult;
-    let abort!: () => void;
-    let workerAbort!: () => void;
-    try {
-      const interrupted = new Promise<never>((_resolve, reject) => {
-        abort = () => {
-          if (callbackSettled) return;
-          revoke();
-          try {
-            this.stopCheck(id, action, 'check-allowance-exhausted');
-          } catch (error) {
-            reject(error);
-            return;
-          }
-          reject(new ControlError('check-allowance-exhausted'));
-        };
-        workerAbort = () => {
-          if (callbackSettled) return;
-          live = false;
-          reject(new ControlError('action-source-revoked'));
-        };
-        signal.addEventListener('abort', abort, { once: true });
-        workerScope?.signal.addEventListener('abort', workerAbort, { once: true });
-      });
-      if (signal.aborted) {
-        abort();
-        await interrupted;
-      }
-      const result: unknown = await Promise.race([
-        (async () => {
-          try {
-            if (!live) fail('action-source-revoked');
-            return await (source ? callback(request, source) : callback(request));
-          } finally {
-            callbackSettled = true;
-            revoke();
-          }
-        })(),
-        interrupted,
-      ]);
-      try {
-        execution = parseCheckExecution(result, kind);
-      } catch {
-        return this.stopCheck(id, action, 'invalid-check-execution');
-      }
-    } catch {
-      return signal.aborted
-        ? { type: 'uncertain' }
-        : this.stopCheck(id, action, 'check-callback-failed');
-    } finally {
-      revoke();
-      signal.removeEventListener('abort', abort);
-      workerScope?.signal.removeEventListener('abort', workerAbort);
-    }
-    try {
-      this.checkAllowance(id, action, signal);
-    } catch (error) {
-      return this.stopCheck(
-        id,
-        action,
-        error instanceof ControlError ? error.code : 'check-dispatch-denied',
-      );
-    }
-    switch (execution.type) {
-      case 'workspace-checkpoint': {
-        try {
-          if (!source || kind !== 'checkpoint' || edits.length !== 1)
-            return fail('checkpoint-edit-required');
-          const selected = source.selection;
-          const evidence = await this.workspaceSerial(() =>
-            checkpointEvidence(
-              this.workspaces!,
-              this.binding(id).repositoryId,
-              selected,
-              edits[0],
-              execution.configuration,
-              signal,
-              () => {
-                const { c } = this.checkAllowance(id, action, signal);
-                if (
-                  c.phase !== 'implementation' ||
-                  !isDeepStrictEqual(this.selectedSource(id, action, kind), selected)
-                )
-                  fail('checkpoint-source-changed');
-              },
-            ),
-          );
-          return { type: 'workspace-checkpoint', ...evidence };
-        } catch (error) {
-          return this.stopCheck(
-            id,
-            action,
-            error instanceof ControlError ? error.code : 'checkpoint-verification-failed',
-          );
-        }
-      }
-      case 'consumed-browser': {
-        try {
-          if (!workerScope) return fail('consumed-check-scope-required');
-          await this.revokeWorkerScope(action, workerScope);
-          if (consumption.observation.state !== 'completed')
-            return fail('consumed-check-consumption-required');
-          const authority = this.captureConsumedCheckAuthority(id, action, signal);
-          const delivered = consumption.observation.value;
-          if (
-            !isDeepStrictEqual(authority.anchor.facts.consumedRun, {
-              acceptanceId: delivered.acceptanceId,
-              runId: delivered.run.runId,
-              requestDigest: delivered.run.requestDigest,
-            })
-          )
-            fail('consumed-check-consumption-mismatch');
-          const binding = this.workerJournalBinding();
-          const acquisition = this.workspaceSerial(async () => {
-            authority.assertCurrent();
-            if (this.workerScopes.size !== 0) fail('worker-history-busy');
-            const history = await FrozenBrowserValidator.readConsumedReport({
-              directory: binding.directory,
-              expectedIdentity: {
-                ownerId: binding.ownerId,
-                configurationDigest: sha256(binding.configurationDigest),
-              },
-              consumedRun: {
-                ...authority.anchor.facts.consumedRun,
-                requestDigest: sha256(authority.anchor.facts.consumedRun.requestDigest),
-              },
-            });
-            authority.assertCurrent();
-            if (history.state !== 'settled') fail('consumed-check-not-settled');
-            return history;
-          });
-          this.workerInspections.add(acquisition);
-          void acquisition
-            .finally(() => this.workerInspections.delete(acquisition))
-            .catch(() => {});
-          const history = await acquisition;
-          authority.assertCurrent();
-          return { type: 'consumed-browser', history: structuredClone(history) };
-        } catch (error) {
-          return this.stopCheck(
-            id,
-            action,
-            error instanceof ControlError ? error.code : 'consumed-check-handoff-failed',
-          );
-        }
-      }
-      case 'completed':
-        return execution;
-      case 'infrastructure':
-      case 'unrelated-failure':
-      case 'cancelled':
-      case 'uncertain':
-      case 'cleanup-incomplete':
-        this.stopCheck(id, action, `check-${execution.type}`);
-        return execution;
-    }
-  }
   private finishAction(
     action: Action,
     uncertain: boolean,
@@ -1953,32 +751,7 @@ export class Controller {
       else if (failed && c.status === 'running' && c.epoch === action.epoch)
         this.attention(c, failed === 'sign-in-required' ? failed : `${action.kind}-action-failed`);
       if (current) this.save(c);
-      if (
-        this.options.offlineWorkspace &&
-        this.db.prepare('SELECT action_id FROM action_sources WHERE action_id=?').get(action.id)
-      ) {
-        const s = this.source(action.caseId, action.id);
-        if (s.state === 'selecting' || s.state === 'selected') {
-          if (
-            !uncertain &&
-            !failed &&
-            c.epoch === action.epoch &&
-            ['running', 'pause-requested'].includes(c.status) &&
-            s.state === 'selected'
-          )
-            this.saveSource({ ...s, state: 'settled' });
-          else
-            this.saveSource({
-              action: s.action,
-              kind: s.kind,
-              ...(s.workerIntent ? { workerIntent: s.workerIntent } : {}),
-              ...(s.workerExecutionFacts ? { workerExecutionFacts: s.workerExecutionFacts } : {}),
-              state: 'interrupted',
-              reason: 'source-action-interrupted',
-              frozen: s.state === 'selected' ? s.frozen : null,
-            });
-        }
-      }
+      this.validation.actionFinished(action, c, uncertain, failed);
       this.db.prepare('DELETE FROM actions WHERE id=?').run(action.id);
       return expired;
     });
@@ -2110,12 +883,13 @@ export class Controller {
   }
   private settleWorkflow() {
     if (this.closing || this.starting) return;
+    const workers = this.validation.drainState();
     if (
       this.workflow.settle(
         !this.runners.size &&
           !this.polling &&
-          !this.workerDrains.size &&
-          !this.workerDrainFailed &&
+          !workers.busy &&
+          !workers.drainFailed &&
           !this.nativeDrainFailed &&
           !this.db.prepare('SELECT id FROM actions LIMIT 1').get(),
       )
@@ -2141,7 +915,7 @@ export class Controller {
       if (
         c.status !== 'queued' ||
         c.native !== 'ready' ||
-        !this.workspaceReady(c.id) ||
+        !this.validation.ready(c.id) ||
         this.runners.has(c.id)
       )
         continue;
@@ -2166,7 +940,7 @@ export class Controller {
           this.closing ||
           !this.workflow.running ||
           c.status !== 'queued' ||
-          !this.workspaceReady(id)
+          !this.validation.ready(id)
         )
           fail('run-not-queued');
         if (c.remainingMs <= 0) {
@@ -2254,13 +1028,13 @@ export class Controller {
         c = this.get(c.id);
       }
       if (c.native === 'expired' || c.native === 'missing') {
-        await this.ensureWorkspace(c.id);
-        await this.recoverSources(c.id);
+        await this.validation.provision(c.id);
+        await this.validation.recover(c.id);
         continue;
       }
       try {
         await this.provision(c.id);
-        await this.recoverSources(c.id);
+        await this.validation.recover(c.id);
         c = this.get(c.id);
         const actionRow = this.db.prepare('SELECT value FROM actions WHERE case_id=?').get(c.id);
         this.transaction(() => {
@@ -2524,29 +1298,11 @@ export class Controller {
       this.watchers.delete(update);
     };
   }
-  private revokeWorkerScope(action: Action, scope: WorkerExecutionScope): Promise<void> {
-    scope.revoke();
-    const drainage = scope.close();
-    if (this.workerDrains.has(drainage)) return drainage;
-    this.workerDrains.add(drainage);
-    const cleanup = () => {
-      if (this.workerScopes.get(action) === scope) this.workerScopes.delete(action);
-      this.workerDrains.delete(drainage);
-      this.settleWorkflow();
-    };
-    void drainage
-      .then(cleanup, () => {
-        this.workerDrainFailed = true;
-        cleanup();
-      })
-      .catch(() => {});
-    return drainage;
-  }
   close(): Promise<void> {
     if (this.closure) return this.closure;
     this.closing = true;
     this.pollAbort?.abort();
-    for (const [action, scope] of this.workerScopes) this.revokeWorkerScope(action, scope);
+    this.validation.revokeWorkers();
     return (this.closure = this.drainClose());
   }
   private async drainClose() {
@@ -2556,300 +1312,15 @@ export class Controller {
     );
     await Promise.allSettled(this.runners.values());
     await Promise.allSettled([this.pollRun]);
-    await this.workspaceQueue;
-    const workersClosed = await Promise.allSettled(this.workerDrains);
-    await Promise.allSettled(this.workerInspections);
-    const workspaceClosed = await Promise.allSettled([this.workspaces?.close()]);
+    const workersRejected = await this.validation.drain();
+    const workspaceClosed = await Promise.allSettled([this.validation.close()]);
     this.watchers.clear();
     this.db.close();
     openDirectories.delete(this.directory);
     if (this.nativeDrainFailed || closed.some((result) => result.status === 'rejected'))
       fail('native-close-failed');
-    if (this.workerDrainFailed || workersClosed.some((result) => result.status === 'rejected'))
-      fail('worker-close-failed');
+    if (this.validation.drainState().drainFailed || workersRejected) fail('worker-close-failed');
     if (workspaceClosed.some((result) => result.status === 'rejected'))
       fail('workspace-close-failed');
   }
-}
-
-function consumedAdmissionObservation(
-  observed: WorkerConsumedHistoryObservation,
-): WorkerConsumedAdmissionObservation {
-  if (observed.state !== 'consumed') return observed;
-  const { history, independentExecutionPins } = observed;
-  if (history.value.state !== 'settled')
-    return {
-      ...observed,
-      history: { ...history, value: history.value },
-      conversion: { state: 'not-settled' },
-    };
-  const settledHistory = { ...history, value: history.value };
-  if (independentExecutionPins.state === 'unavailable')
-    return {
-      ...observed,
-      history: settledHistory,
-      independentExecutionPins,
-      conversion: { state: 'independent-pins-unavailable' },
-    };
-  return {
-    ...observed,
-    history: settledHistory,
-    independentExecutionPins,
-    conversion: {
-      state: 'converted',
-      admission: admitFrozenBrowserConsumedReport(
-        consumedExpectation(independentExecutionPins),
-        history.value,
-      ),
-    },
-  };
-}
-function consumedExpectation(pins: RetainedPins): FrozenBrowserConsumedExpectation {
-  const request = pins.intent.request;
-  const expected = {
-    configurationDigest: sha256(pins.binding.configurationDigest),
-    consumedRun: pins.facts.consumedRun,
-    admittedAt: pins.facts.admittedAt,
-    deadline: pins.facts.deadline,
-  };
-  return request.role === 'baseline'
-    ? { ...expected, kind: 'baseline', request: { ...request, role: request.role } }
-    : { ...expected, kind: 'browser', request: { ...request, role: request.role } };
-}
-
-function sourceAuthorityValue(source: ActionSource): ActionSourceAuthority {
-  const { workerExecutionFacts: _facts, ...authority } = source;
-  return authority;
-}
-function captureWorkerExecutionAnchor(
-  source: ActionSource,
-  binding: WorkerJournalBinding,
-): WorkerExecutionCapture {
-  const authority = sourceAuthorityValue(source);
-  if (
-    authority.state !== 'selected' ||
-    !authority.workerIntent ||
-    (authority.kind !== 'baseline' && authority.kind !== 'browser')
-  )
-    return fail('invalid-worker-execution-facts');
-  return structuredClone({
-    source: { ...authority, workerIntent: authority.workerIntent },
-    binding,
-  });
-}
-function validateLiveWorkerExecutionFacts(
-  capture: WorkerExecutionCapture,
-  observation: FrozenBrowserAdmissionObservation,
-): WorkerExecutionFacts {
-  try {
-    if (
-      !observation ||
-      !hasFields(observation, ['acceptance', 'consumedRun', 'admittedAt', 'deadline'])
-    )
-      return fail('invalid-worker-execution-facts');
-    const accepted = observation.acceptance;
-    const { request, requestDigest } = capture.source.workerIntent;
-    const { binding } = capture;
-    if (
-      !accepted ||
-      !hasFields(accepted, [
-        'acceptanceId',
-        'request',
-        'requestDigest',
-        'configurationDigest',
-        'ownerId',
-        'acceptedAt',
-        'deadline',
-      ]) ||
-      !workerIdentifier(accepted.acceptanceId) ||
-      !workerIdentifier(accepted.ownerId) ||
-      !isDeepStrictEqual(frozenBrowserRequest(accepted.request), request) ||
-      digest(accepted.request) !== requestDigest ||
-      digest(request) !== requestDigest ||
-      accepted.requestDigest !== requestDigest ||
-      accepted.configurationDigest !== binding.configurationDigest ||
-      accepted.ownerId !== binding.ownerId ||
-      ![accepted.acceptedAt, accepted.deadline].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-      accepted.deadline - accepted.acceptedAt !== request.allowanceMs ||
-      observation.consumedRun?.acceptanceId !== accepted.acceptanceId
-    )
-      return fail('invalid-worker-execution-facts');
-    return validateRetainedWorkerExecutionFacts(
-      {
-        consumedRun: observation.consumedRun,
-        admittedAt: observation.admittedAt,
-        deadline: observation.deadline,
-      },
-      capture.source.workerIntent,
-    );
-  } catch {
-    return fail('invalid-worker-execution-facts');
-  }
-}
-function validateRetainedWorkerExecutionFacts(
-  value: unknown,
-  intent: WorkerIntent,
-): WorkerExecutionFacts {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    !hasFields(value, ['consumedRun', 'admittedAt', 'deadline'])
-  )
-    return fail('invalid-worker-execution-facts');
-  const facts = value as WorkerExecutionFacts;
-  const key = facts.consumedRun;
-  if (
-    !key ||
-    typeof key !== 'object' ||
-    Array.isArray(key) ||
-    !hasFields(key, ['acceptanceId', 'runId', 'requestDigest']) ||
-    !workerIdentifier(key.acceptanceId) ||
-    !workerIdentifier(key.runId) ||
-    key.requestDigest !== intent.requestDigest ||
-    !/^[0-9a-f]{64}$/.test(key.requestDigest) ||
-    ![facts.admittedAt, facts.deadline].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-    facts.deadline <= facts.admittedAt ||
-    facts.deadline - facts.admittedAt > intent.request.allowanceMs
-  )
-    return fail('invalid-worker-execution-facts');
-  return structuredClone(facts);
-}
-function workerIdentifier(value: unknown): value is string {
-  return typeof value === 'string' && uuid(value) && value === value.toLowerCase();
-}
-
-function offlineSourceDigest(offline: OfflineWorkspaceOptions): string {
-  return digest({
-    version: 1,
-    ...(offline.workerScenarioId !== undefined && offline.workerScenarioId !== 'synthetic-click-v1'
-      ? { workerScenarioId: offline.workerScenarioId }
-      : {}),
-    repositoryId: offline.repositoryId,
-    regressionDirectory: offline.regressionDirectory,
-    baseline: offline.baseline
-      .map((file) => ({
-        path: file.virtualPath,
-        size: file.bytes.byteLength,
-        hash: createHash('sha256').update(file.bytes).digest('hex'),
-      }))
-      .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
-  });
-}
-function hasFields(value: object, fields: string[]): boolean {
-  return (
-    Object.keys(value).length === fields.length &&
-    Object.keys(value).every((key) => fields.includes(key))
-  );
-}
-function sameAction(a: Readonly<Action>, b: Readonly<Action>): boolean {
-  return (['id', 'caseId', 'epoch', 'kind', 'startedAt', 'limitMs', 'usedAtStart'] as const).every(
-    (key) => a[key] === b[key],
-  );
-}
-function validateSourceAction(action: Readonly<Action>, c: Case) {
-  if (
-    !action ||
-    Object.keys(action).sort().join(',') !== 'caseId,epoch,id,kind,limitMs,startedAt,usedAtStart' ||
-    !uuid(action.id) ||
-    action.caseId !== c.id ||
-    action.kind !== 'tool' ||
-    ![action.epoch, action.startedAt, action.limitMs, action.usedAtStart].every(
-      (n) => Number.isSafeInteger(n) && n >= 0,
-    ) ||
-    action.limitMs < 1 ||
-    action.limitMs > 60000 ||
-    action.epoch > c.epoch ||
-    action.usedAtStart > c.usedMs
-  )
-    fail('invalid-action-source');
-  actionDeadlineAt(action);
-}
-function parseCheckExecution(value: unknown, kind: Check['kind']): CheckCallbackResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return fail('invalid-check-execution');
-  const record = value as Record<string, unknown>;
-  const type = record.type;
-  const keys = Reflect.ownKeys(record);
-  if (type === 'workspace-checkpoint') {
-    if (
-      kind !== 'checkpoint' ||
-      keys.length !== 2 ||
-      !keys.includes('type') ||
-      !keys.includes('configuration') ||
-      typeof record.configuration !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(record.configuration)
-    )
-      return fail('invalid-check-execution');
-    return { type, configuration: record.configuration };
-  }
-  if (type !== 'completed') {
-    if (keys.length !== 1 || keys[0] !== 'type') return fail('invalid-check-execution');
-    switch (type) {
-      case 'consumed-browser':
-        if (kind !== 'baseline' && kind !== 'browser') return fail('invalid-check-execution');
-        return { type };
-      case 'infrastructure':
-      case 'unrelated-failure':
-      case 'cancelled':
-      case 'uncertain':
-      case 'cleanup-incomplete':
-        return { type };
-      default:
-        return fail('invalid-check-execution');
-    }
-  }
-  if (keys.length !== 2 || !keys.includes('check') || !keys.includes('type'))
-    return fail('invalid-check-execution');
-  const receipt = record.check;
-  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt))
-    return fail('invalid-check-execution');
-  const check = { ...receipt } as Record<string, unknown>;
-  const receiptKeys = Reflect.ownKeys(receipt);
-  if (
-    receiptKeys.length !== 6 ||
-    !['candidate', 'configuration', 'kind', 'outputs', 'passed', 'simulated'].every((key) =>
-      receiptKeys.includes(key),
-    ) ||
-    check.kind !== kind ||
-    typeof check.candidate !== 'string' ||
-    !/^[0-9a-f]{40,64}$/.test(check.candidate) ||
-    typeof check.configuration !== 'string' ||
-    !/^[0-9a-f]{64}$/.test(check.configuration) ||
-    typeof check.passed !== 'boolean' ||
-    check.simulated !== true ||
-    !Array.isArray(check.outputs) ||
-    check.outputs.length > artifactLimits.checkCount
-  )
-    return fail('invalid-check-execution');
-  const outputs: ArtifactOutput[] = [];
-  for (const value of check.outputs) {
-    if (!value || typeof value !== 'object' || Array.isArray(value))
-      return fail('invalid-check-execution');
-    const output = { ...value } as Record<string, unknown>;
-    const outputKeys = Reflect.ownKeys(value);
-    if (
-      outputKeys.length !== 3 ||
-      !['bytes', 'label', 'mime'].every((key) => outputKeys.includes(key)) ||
-      typeof output.label !== 'string' ||
-      (output.mime !== 'text/plain' && output.mime !== 'image/png') ||
-      !(output.bytes instanceof Uint8Array)
-    )
-      return fail('invalid-check-execution');
-    const copied: ArtifactOutput = { label: output.label, mime: output.mime, bytes: output.bytes };
-    outputs.push({ ...copied, bytes: validateOutput(copied) });
-  }
-  if (outputs.reduce((sum, output) => sum + output.bytes.byteLength, 0) > artifactLimits.checkBytes)
-    return fail('invalid-check-execution');
-  return {
-    type: 'completed',
-    check: {
-      kind,
-      candidate: check.candidate,
-      configuration: check.configuration,
-      passed: check.passed,
-      simulated: true,
-      outputs,
-    },
-  };
 }

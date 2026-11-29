@@ -8,7 +8,6 @@ import type {
   FrozenBrowserConsumedReport,
 } from '../src/frozen-browser.ts';
 import { NativeCase } from '../src/native.ts';
-import { Controller } from '../src/controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest, CheckCallbackResult } from '../src/domain.ts';
 import { consumptionController } from './controller-worker-consumption-fixture.ts';
@@ -29,12 +28,6 @@ for (const failure of ['retention', 'close'] as const)
     { timeout: 30000 },
     async (t) => {
       const original = FrozenBrowserValidator.open;
-      const retain = Reflect.get(Controller.prototype, 'retainWorkerExecutionFacts');
-      if (failure === 'retention')
-        Reflect.set(Controller.prototype, 'retainWorkerExecutionFacts', () => {
-          throw Error('test-retention-failed');
-        });
-      t.after(() => Reflect.set(Controller.prototype, 'retainWorkerExecutionFacts', retain));
       let closes = 0,
         reads = 0;
       FrozenBrowserValidator.open = (async (
@@ -70,6 +63,10 @@ for (const failure of ['retention', 'close'] as const)
           return { type: 'consumed-browser' };
         },
       });
+      if (failure === 'retention')
+        Reflect.set(Reflect.get(f.controller, 'validation').workers, 'retainFacts', () => {
+          throw Error('test-retention-failed');
+        });
       const id = await f.add();
       const parked = await f.parked(id);
       assert.equal(parked.reason, 'consumed-check-handoff-failed');
@@ -197,14 +194,17 @@ for (const race of ['pause', 'expire', 'shutdown'] as const)
       t.after(() => release.resolve());
       let now = 1000;
       let request!: AdmittedCheckRequest;
-      const original = NativeCase.prototype.recordConsumedBrowserCheck;
-      NativeCase.prototype.recordConsumedBrowserCheck = async function (...args) {
+      const original = NativeCase.prototype.publish;
+      NativeCase.prototype.publish = async function (
+        this: NativeCase,
+        ...args: Parameters<NativeCase['publish']>
+      ) {
         entered.resolve();
         await release.promise;
         return original.apply(this, args);
       };
       t.after(() => {
-        NativeCase.prototype.recordConsumedBrowserCheck = original;
+        NativeCase.prototype.publish = original;
       });
       const f = await consumptionController(t, {
         clock: () => now,
@@ -331,17 +331,20 @@ test(
   'duplicate publication during the same run_check leaves exactly one receipt',
   { timeout: 30000 },
   async (t) => {
-    const original = NativeCase.prototype.recordConsumedBrowserCheck;
+    const original = NativeCase.prototype.publish;
     let duplicates = 0;
-    NativeCase.prototype.recordConsumedBrowserCheck = async function (...args) {
+    NativeCase.prototype.publish = async function (
+      this: NativeCase,
+      ...args: Parameters<NativeCase['publish']>
+    ) {
       const result = await original.apply(this, args);
-      assert.equal(result.type, 'recorded');
+      assert.equal(result.simulated, false);
       await assert.rejects(original.apply(this, args), /duplicate-check-receipt/);
       duplicates++;
       return result;
     };
     t.after(() => {
-      NativeCase.prototype.recordConsumedBrowserCheck = original;
+      NativeCase.prototype.publish = original;
     });
     const f = await consumptionController(t, { check: consume });
     const id = await f.add();

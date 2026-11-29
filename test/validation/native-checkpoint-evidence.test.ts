@@ -11,10 +11,10 @@ import {
   virtualPath,
   requestId,
   sha256,
-} from '../src/workspace.ts';
-import { checksum } from '../src/artifacts.ts';
-import { checkpointEvidence, validateCheckpointCheck } from '../src/native-checkpoint.ts';
-import type { RealCheckpointCheck } from '../src/domain.ts';
+} from '../../src/workspace.ts';
+import { checksum } from '../../src/artifacts.ts';
+import { checkpointEvidence, validateCheckpointCheck } from '../../src/validation/checkpoint.ts';
+import type { RealCheckpointCheck } from '../../src/domain.ts';
 
 const check = (): RealCheckpointCheck => ({
   id: randomUUID(),

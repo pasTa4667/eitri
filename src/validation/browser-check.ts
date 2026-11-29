@@ -1,15 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
-import { actionDeadlineAt, digest, fail, uuid } from './domain.ts';
-import type { Action, RealBrowserCheck, RealCheckpointCheck, SimulatedCheck } from './domain.ts';
-import { admitFrozenBrowserConsumedReport, frozenBrowserRequest } from './frozen-browser.ts';
+import { actionDeadlineAt, digest, fail, uuid } from '../domain.ts';
+import type { Action, RealBrowserCheck, RealCheckpointCheck, SimulatedCheck } from '../domain.ts';
+import { admitFrozenBrowserConsumedReport, frozenBrowserRequest } from '../frozen-browser.ts';
 import type {
   FrozenBrowserAdmission,
   FrozenBrowserConsumedExpectation,
   FrozenBrowserConsumedReport,
   FrozenBrowserRequest,
-} from './frozen-browser.ts';
-import { sha256 } from './workspace.ts';
-import type { FrozenRevision } from './workspace.ts';
+} from '../frozen-browser.ts';
+import { sha256 } from '../workspace.ts';
+import type { FrozenRevision } from '../workspace.ts';
 
 export type NativeExecutionAnchor = Readonly<{
   action: Action;

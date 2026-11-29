@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkerExecutionScope } from '../src/worker-execution-scope.ts';
-import type { FrozenBrowserAdmissionObserver } from '../src/frozen-browser.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { traceAdmissionEffects } from './worker-admission-fixture.ts';
+import { WorkerExecutionScope } from '../../src/validation/worker-execution-scope.ts';
+import type { FrozenBrowserAdmissionObserver } from '../../src/frozen-browser.ts';
+import { consumptionFixture, deferred } from '../frozen-browser-consumption-fixture.ts';
+import { journalRows } from '../controller-worker-association-fixture.ts';
+import { traceAdmissionEffects } from '../worker-admission-fixture.ts';
 
 for (const mode of ['throw-undefined', 'async', 'thenable', 'detach'] as const)
   test(`scope remembers ${mode} observer failure through cached consumption and released drainage`, async (t) => {

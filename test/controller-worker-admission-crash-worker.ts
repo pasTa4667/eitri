@@ -29,10 +29,11 @@ const controller: Controller = await openRunningController({
     throw Error('missed-admission-checkpoint');
   },
 });
-const retain = Reflect.get(controller, 'retainWorkerExecutionFacts');
-Reflect.set(controller, 'retainWorkerExecutionFacts', (...args: unknown[]) => {
+const workers = Reflect.get(controller, 'validation').workers;
+const retain = workers.retainFacts;
+Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
   if (point === 'before-facts') stop();
-  const result = Reflect.apply(retain, controller, args);
+  const result = Reflect.apply(retain, workers, args);
   if (point === 'after-facts') stop();
   return result;
 });

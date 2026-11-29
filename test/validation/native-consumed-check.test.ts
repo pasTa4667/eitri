@@ -8,15 +8,20 @@ import { randomUUID } from 'node:crypto';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { defineDoc } from '@earendil-works/pi-durable';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
-import { NativeCase } from '../src/native.ts';
-import type { RuntimeHost } from '../src/native.ts';
-import { ArtifactStore, checksum } from '../src/artifacts.ts';
-import { digest } from '../src/domain.ts';
-import type { Action, Artifact, Case, Check, CheckResult } from '../src/domain.ts';
-import { frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserOutcome } from '../src/frozen-browser.ts';
-import { executionLimits, executionSize } from '../src/native-browser-check.ts';
-import type { NativeExecutionAnchor, StoredCheck } from '../src/native-browser-check.ts';
+import { NativeCase } from '../../src/native.ts';
+import type { RuntimeHost } from '../../src/native.ts';
+import { ArtifactStore, checksum } from '../../src/artifacts.ts';
+import { digest, fail } from '../../src/domain.ts';
+import type { Action, Artifact, Case, Check, CheckResult } from '../../src/domain.ts';
+import { frozenBrowserRequest } from '../../src/frozen-browser.ts';
+import type { FrozenBrowserOutcome } from '../../src/frozen-browser.ts';
+import { executionLimits, executionSize } from '../../src/validation/browser-check.ts';
+import type {
+  ConsumedCheckAuthority,
+  NativeExecutionAnchor,
+  StoredCheck,
+} from '../../src/validation/browser-check.ts';
+import { consumedBrowserEvidence, simulatedEvidence } from '../../src/validation/evidence.ts';
 
 const png = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082',
@@ -177,6 +182,7 @@ async function fixture(t: TestContext) {
   let input = claims(action);
   let revoked = false;
   let expired = false;
+  let withdrawn = false;
   const checkpoints: Check[] = [];
   const faults: string[] = [];
   const unexpected = (): never => {
@@ -196,33 +202,39 @@ async function fixture(t: TestContext) {
       checkpoints.push(check);
     },
     probe: unexpected,
-    check: unexpected,
-    validateCheckAction: () => {
-      if (revoked) throw Error('revoked');
-    },
-    captureConsumedCheckAuthority: (provided, signal) => {
-      assert.deepEqual(provided, action);
-      const anchor = structuredClone(input.anchor);
-      return {
-        anchor,
-        assertCurrent: () => {
-          signal.throwIfAborted();
-          if (expired) throw Error('timed-out');
-          if (revoked || c.epoch !== anchor.action.epoch) throw Error('revoked');
-          assert.deepEqual(input.anchor, anchor);
-        },
-      };
-    },
     fault: (point) => {
       faults.push(point);
     },
     changed: () => {},
   };
+  // Stand-ins for the Validation module's authority: the simulated guard (validateCheckAction)
+  // and the consumed-check authority capture (captureConsumedCheckAuthority).
+  const validateCheckAction = () => {
+    if (revoked) throw Error('revoked');
+  };
+  const captureConsumedCheckAuthority = (
+    provided: Action,
+    signal: AbortSignal,
+  ): ConsumedCheckAuthority => {
+    if (withdrawn) fail('consumed-check-authority-unavailable');
+    assert.deepEqual(provided, action);
+    const anchor = structuredClone(input.anchor);
+    return {
+      anchor,
+      assertCurrent: () => {
+        signal.throwIfAborted();
+        if (expired) throw Error('timed-out');
+        if (revoked || c.epoch !== anchor.action.epoch) throw Error('revoked');
+        assert.deepEqual(input.anchor, anchor);
+      },
+    };
+  };
+  const validation = { runCheck: unexpected };
   const faux = fauxProvider();
   const route = { provider: faux.provider, modelId: faux.getModel().id };
   const store = await ArtifactStore.open(directory, id);
   const path = join(directory, 'cases', id, 'session.sqlite');
-  let native = await NativeCase.open(path, c, route, host, store);
+  let native = await NativeCase.open(path, c, route, host, store, validation);
   t.after(async () => {
     await native.close();
     await rm(directory, { recursive: true, force: true });
@@ -256,12 +268,29 @@ async function fixture(t: TestContext) {
     expire() {
       expired = true;
     },
-    record(checkId: string = randomUUID(), value: unknown = input.history) {
-      return native.recordConsumedBrowserCheck(action, checkId, value, signal.signal);
+    withdraw(value: boolean) {
+      withdrawn = value;
+    },
+    // Validation's consumed-browser conversion followed by native publication.
+    async record(checkId: string = randomUUID(), value: unknown = input.history) {
+      const current = action;
+      const evidence = consumedBrowserEvidence(checkId, value, signal.signal, () =>
+        captureConsumedCheckAuthority(current, signal.signal),
+      );
+      if (evidence.type === 'unavailable') return evidence;
+      return { type: 'recorded' as const, check: await native.publish(current, evidence) };
+    },
+    // Validation's simulated conversion followed by native publication.
+    async recordCheck(action: Action, checkId: string, result: CheckResult, abort: AbortSignal) {
+      const evidence = simulatedEvidence(action, checkId, result, () => {
+        abort.throwIfAborted();
+        validateCheckAction();
+      });
+      return native.publish(action, evidence);
     },
     async reopen() {
       await native.close();
-      native = await NativeCase.open(path, c, route, host, store);
+      native = await NativeCase.open(path, c, route, host, store, validation);
     },
     async document() {
       let result!: {
@@ -353,11 +382,11 @@ test('testing suite does not promote a synthetic-click receipt and revalidates r
   await assert.rejects(f.native.testingSuite([result.check.id]));
 });
 
-test('scripted firewall, optional host compatibility and duplicate mixed publication', async (t) => {
+test('scripted firewall, unavailable consumed authority and duplicate mixed publication', async (t) => {
   const f = await fixture(t);
   for (const extra of [{ simulated: false }, { provenance: {} }, { execution: {} }])
     await assert.rejects(
-      f.native.recordCheck(
+      f.recordCheck(
         f.action,
         randomUUID(),
         { ...simulated(), ...extra } as CheckResult,
@@ -365,19 +394,18 @@ test('scripted firewall, optional host compatibility and duplicate mixed publica
       ),
       /invalid-check-receipt/,
     );
-  const capability = f.host.captureConsumedCheckAuthority;
-  delete f.host.captureConsumedCheckAuthority;
+  f.withdraw(true);
   await assert.rejects(f.record(), /authority-unavailable/);
-  const check = await f.native.recordCheck(f.action, randomUUID(), simulated(), f.signal.signal);
+  const check = await f.recordCheck(f.action, randomUUID(), simulated(), f.signal.signal);
   assert.equal(check.simulated, true);
-  f.host.captureConsumedCheckAuthority = capability;
+  f.withdraw(false);
   await assert.rejects(f.record(), /duplicate-check-receipt/);
   f.reset();
   const id = randomUUID();
   const results = await Promise.allSettled([
     f.record(id),
     f.record(id),
-    f.native.recordCheck(f.action, randomUUID(), simulated(), f.signal.signal),
+    f.recordCheck(f.action, randomUUID(), simulated(), f.signal.signal),
   ]);
   assert.deepEqual(
     results.map((r) => r.status),

@@ -106,12 +106,13 @@ for (const timing of ['completed-drain', 'during-close', 'abandoned'] as const)
     db.exec(
       "CREATE TRIGGER fail_retention BEFORE UPDATE ON action_sources WHEN json_type(NEW.value,'$.workerExecutionFacts') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'sql-retention-failed'); END",
     );
-    const retain = Reflect.get(f.controller, 'retainWorkerExecutionFacts');
+    const workers = Reflect.get(f.controller, 'validation').workers;
+    const retain = workers.retainFacts;
     let retentions = 0;
-    Reflect.set(f.controller, 'retainWorkerExecutionFacts', (...args: unknown[]) => {
+    Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
       retentions++;
       try {
-        return Reflect.apply(retain, f.controller, args);
+        return Reflect.apply(retain, workers, args);
       } catch (error) {
         ready.resolve();
         if (timing === 'during-close')
@@ -153,8 +154,8 @@ for (const timing of ['completed-drain', 'during-close', 'abandoned'] as const)
     if (!closing) {
       await f.parked(id);
       await until(
-        async () => Reflect.get(f.controller, 'workerDrains').size,
-        (size) => size === 0,
+        async () => Reflect.get(f.controller, 'validation').drainState().busy,
+        (busy) => !busy,
       );
       const selected = (await f.controller.snapshot({ selected: id })).selected!;
       assert.deepEqual(selected.checks, []);
@@ -222,7 +223,10 @@ for (const race of ['commit-revoked', 'commit-expired', 'execution-revoked'] as 
       },
     });
     const revoke = () => {
-      const scopes = Reflect.get(f.controller, 'workerScopes') as Map<unknown, { revoke(): void }>;
+      const scopes = Reflect.get(f.controller, 'validation').workers.scopes as Map<
+        unknown,
+        { revoke(): void }
+      >;
       assert.equal(scopes.size, 1);
       for (const scope of scopes.values()) scope.revoke();
     };
