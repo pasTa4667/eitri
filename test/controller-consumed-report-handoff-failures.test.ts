@@ -2,11 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type {
-  FrozenBrowserConsumptionJournal,
-  FrozenBrowserConsumedReport,
-} from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
+import type { FrozenBrowserConsumedReport } from '../src/containment/browser/index.ts';
 import { NativeCase } from '../src/native.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest, CheckCallbackResult } from '../src/domain.ts';
@@ -27,33 +24,33 @@ for (const failure of ['retention', 'close'] as const)
     `${failure} rejection remains sticky, releases the journal and is reported at shutdown`,
     { timeout: 30000 },
     async (t) => {
-      const original = FrozenBrowserValidator.open;
+      const original = WorkerJournal.prototype.consumer;
       let closes = 0,
         reads = 0;
-      FrozenBrowserValidator.open = (async (
-        options: Parameters<typeof original>[0] & { mode?: string },
-      ) => {
-        const journal = await original(options);
-        if (options.mode !== 'consumption-only') return journal;
-        const held = journal as unknown as FrozenBrowserConsumptionJournal;
-        return {
-          ...held,
-          close: async () => {
-            closes++;
-            await held.close();
-            if (failure === 'close') throw Error('test-close-failed');
-          },
-        };
-      }) as typeof original;
-      const originalRead = FrozenBrowserValidator.readConsumedReport;
-      FrozenBrowserValidator.readConsumedReport = async (options) => {
-        reads++;
-        return originalRead.call(FrozenBrowserValidator, options);
-      };
-      t.after(() => {
-        FrozenBrowserValidator.open = original;
-        FrozenBrowserValidator.readConsumedReport = originalRead;
-      });
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumer',
+        async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+          const held = await Reflect.apply(original, this, args);
+          return {
+            ...held,
+            close: async () => {
+              closes++;
+              await held.close();
+              if (failure === 'close') throw Error('test-close-failed');
+            },
+          };
+        },
+      );
+      const originalRead = WorkerJournal.prototype.consumedReport;
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumedReport',
+        function (this: WorkerJournal, ...args: Parameters<typeof originalRead>) {
+          reads++;
+          return Reflect.apply(originalRead, this, args);
+        },
+      );
       const f = await consumptionController(t, {
         check: async (r, source) => {
           if (failure === 'close') return consume(r, source);
@@ -96,36 +93,37 @@ for (const malformed of [
     `acquired ${malformed} history cannot become a behavioral receipt`,
     { timeout: 30000 },
     async (t) => {
-      const original = FrozenBrowserValidator.readConsumedReport;
-      FrozenBrowserValidator.readConsumedReport = async (options) => {
-        const history = await original.call(FrozenBrowserValidator, options);
-        if (malformed === 'pending' || malformed === 'recorded')
-          return {
-            state: malformed,
-            consumedRun: history.consumedRun,
-            admittedAt: history.admittedAt,
-            deadline: history.deadline,
+      const original = WorkerJournal.prototype.consumedReport;
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumedReport',
+        async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+          const history = await Reflect.apply(original, this, args);
+          if (malformed === 'pending' || malformed === 'recorded')
+            return {
+              state: malformed,
+              consumedRun: history.consumedRun,
+              admittedAt: history.admittedAt,
+              deadline: history.deadline,
+            };
+          const value = structuredClone(history) as unknown as {
+            consumedRun: { runId: string };
+            admittedAt: number;
+            report: {
+              extra?: boolean;
+              request: { role: string };
+              evidence: { provenance: { configurationDigest: string } };
+            };
           };
-        const value = structuredClone(history) as unknown as {
-          consumedRun: { runId: string };
-          admittedAt: number;
-          report: {
-            extra?: boolean;
-            request: { role: string };
-            evidence: { provenance: { configurationDigest: string } };
-          };
-        };
-        if (malformed === 'key') value.consumedRun.runId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
-        if (malformed === 'interval') value.admittedAt++;
-        if (malformed === 'report') value.report.extra = true;
-        if (malformed === 'role') value.report.request.role = 'candidate';
-        if (malformed === 'identity')
-          value.report.evidence.provenance.configurationDigest = 'f'.repeat(64);
-        return value as unknown as FrozenBrowserConsumedReport;
-      };
-      t.after(() => {
-        FrozenBrowserValidator.readConsumedReport = original;
-      });
+          if (malformed === 'key') value.consumedRun.runId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+          if (malformed === 'interval') value.admittedAt++;
+          if (malformed === 'report') value.report.extra = true;
+          if (malformed === 'role') value.report.request.role = 'candidate';
+          if (malformed === 'identity')
+            value.report.evidence.provenance.configurationDigest = 'f'.repeat(64);
+          return value as unknown as FrozenBrowserConsumedReport;
+        },
+      );
       const f = await consumptionController(t, { check: consume });
       const id = await f.add();
       const parked = await f.parked(id);
@@ -147,23 +145,20 @@ test(
   'reacquisition contention fails closed and releases the workspace queue',
   { timeout: 30000 },
   async (t) => {
-    const original = FrozenBrowserValidator.readConsumedReport;
-    FrozenBrowserValidator.readConsumedReport = async (options) => {
-      const other = await FrozenBrowserValidator.open({
-        directory: options.directory,
-        workspace: {} as never,
-        mode: 'journal-only',
-        expectedIdentity: options.expectedIdentity,
-      });
-      try {
-        return await original.call(FrozenBrowserValidator, options);
-      } finally {
-        await other.close();
-      }
-    };
-    t.after(() => {
-      FrozenBrowserValidator.readConsumedReport = original;
-    });
+    const original = WorkerJournal.prototype.consumedReport;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'consumedReport',
+      async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+        // Another holder of the same journal; a consumer that never executes is the held role.
+        const other = await this.consumer({ workspace: {} as never });
+        try {
+          return await Reflect.apply(original, this, args);
+        } finally {
+          await other.close();
+        }
+      },
+    );
     const f = await consumptionController(t, { check: consume });
     const id = await f.add();
     const parked = await f.parked(id);
@@ -293,12 +288,8 @@ test(
   'simulated completion after consumption never acquires history',
   { timeout: 30000 },
   async (t) => {
-    const original = FrozenBrowserValidator.readConsumedReport;
-    FrozenBrowserValidator.readConsumedReport = async () => {
+    t.mock.method(WorkerJournal.prototype, 'consumedReport', async () => {
       throw Error('unexpected-history-read');
-    };
-    t.after(() => {
-      FrozenBrowserValidator.readConsumedReport = original;
     });
     const f = await consumptionController(t, {
       check: async (r, source) => {

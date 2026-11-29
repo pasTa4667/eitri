@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { forbiddenWorkspace } from './controller-worker-association-fixture.ts';
-import { WorkspaceStore, virtualPath } from '../src/workspace.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
+import { WorkspaceStore, virtualPath } from '../../../src/workspace.ts';
 import { join } from 'node:path';
-import { dockerTranscript } from './containment/support/docker-transcript.ts';
+import { dockerTranscript } from '../support/docker-transcript.ts';
 
 const [directory, identity, accepted, point] = process.argv.slice(2);
 const workspace =

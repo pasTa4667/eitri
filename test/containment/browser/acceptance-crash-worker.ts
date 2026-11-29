@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { forbiddenWorkspace } from './controller-worker-association-fixture.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
 
 const [directory, identity, request, point] = process.argv.slice(2);
 const journal = await FrozenBrowserValidator.open({

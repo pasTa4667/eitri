@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32, deflateSync } from 'node:zlib';
-import { admitFrozenBrowserReport, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserExpectation, FrozenBrowserOutcome } from '../src/frozen-browser.ts';
-import { ControlError, digest } from '../src/domain.ts';
-import { checksum } from '../src/artifacts.ts';
-import { profileNameDefinition } from '../src/profile-name-definition.ts';
-import { sha256 } from '../src/workspace.ts';
+import { admitFrozenBrowserReport, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import type {
+  FrozenBrowserExpectation,
+  FrozenBrowserOutcome,
+} from '../../../src/frozen-browser.ts';
+import { ControlError, digest } from '../../../src/domain.ts';
+import { checksum } from '../../../src/artifacts.ts';
+import { profileNameDefinition } from '../../../src/profile-name-definition.ts';
+import { sha256 } from '../../../src/workspace.ts';
 
 const caseId = '11111111-1111-1111-1111-111111111111';
 const otherId = '22222222-2222-2222-2222-222222222222';
@@ -956,7 +959,7 @@ function profileFixture(role: 'baseline' | 'candidate' = 'candidate') {
   const f = fixture(role);
   const request = frozenBrowserRequest({ ...f.report.request, scenarioId: 'profile-name-v1' });
   const expected = { ...f.expected, request } as FrozenBrowserExpectation;
-  const report: import('../src/frozen-browser.ts').FrozenBrowserReport = {
+  const report: import('../../../src/frozen-browser.ts').FrozenBrowserReport = {
     ...f.report,
     request,
     evidence: structuredClone(f.report.evidence),

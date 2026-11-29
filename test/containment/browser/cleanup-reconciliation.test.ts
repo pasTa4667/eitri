@@ -4,19 +4,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserConsumedRunKey } from '../src/frozen-browser.ts';
-import type { DockerResult } from '../src/containment/browser/index.ts';
-import { sha256 } from '../src/workspace.ts';
-import { forbiddenWorkspace, journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import type { FrozenBrowserConsumedRunKey } from '../../../src/frozen-browser.ts';
+import type { DockerResult } from '../../../src/containment/browser/index.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { forbiddenWorkspace, journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
 import {
   cleanupFixture,
   consumedRecord,
   otherAcceptance,
   selector,
   writeRows,
-} from './frozen-browser-cleanup-fixture.ts';
+} from '../support/cleanup-fixture.ts';
 
 const prototype = FrozenBrowserValidator.prototype;
 const removed = { kind: 'owned-removed', cache: 'retained' };

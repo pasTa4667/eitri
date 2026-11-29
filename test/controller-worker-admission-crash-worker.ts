@@ -1,8 +1,11 @@
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { dockerTranscript, injectDocker } from './containment/support/docker-transcript.ts';
+import {
+  dockerTranscript,
+  injectDocker,
+  interceptEvery,
+} from './containment/support/docker-transcript.ts';
 import {
   offline,
   policy,
@@ -41,6 +44,11 @@ Reflect.set(workers, 'retainFacts', (...args: unknown[]) => {
   if (point === 'after-facts') stop();
   return result;
 });
-if (point === 'execution') Reflect.set(FrozenBrowserValidator.prototype, 'executeAdmitted', stop);
+// Execution's first Docker command: the run is admitted and nothing after admission is journaled yet.
+if (point === 'execution')
+  interceptEvery((request, next) => {
+    stop();
+    return next(request);
+  });
 setInterval(() => {}, 1000);
 await controller.command(investigate());

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import { sha256 } from '../src/workspace.ts';
 import { consumptionController } from './controller-worker-consumption-fixture.ts';
 import {
@@ -71,11 +71,11 @@ for (const point of ['before-facts', 'after-facts', 'execution'] as const)
         ownerId: binding.ownerId,
         configurationDigest: sha256(binding.configurationDigest),
       };
-      const historical = await FrozenBrowserValidator.readHistoricalSelection({
+      const workerJournal = new WorkerJournal({
         directory: f.journalDirectory,
-        expectedIdentity,
-        action: original.workerIntent.request.action,
+        identity: expectedIdentity,
       });
+      const historical = await workerJournal.selection(original.workerIntent.request.action);
       assert.equal(historical?.kind, 'consumed');
       if (historical?.kind === 'consumed') assert.equal(historical.history.state, 'pending');
       assert.deepEqual(journalRows(f.journalDirectory), beforeKill);
@@ -125,12 +125,7 @@ for (const point of ['before-facts', 'after-facts', 'execution'] as const)
         normalized.runs[0].execution.run.ledger,
         beforeKill.runs[0].execution.run.ledger,
       );
-      const journal = await FrozenBrowserValidator.open({
-        directory: f.journalDirectory,
-        workspace: forbiddenWorkspace,
-        mode: 'consumption-only',
-        expectedIdentity,
-      });
+      const journal = await workerJournal.consumer({ workspace: forbiddenWorkspace });
       const { kind: _kind, ...accepted } = beforeKill.runs[0].acceptance;
       const result = await journal.consume(
         accepted,

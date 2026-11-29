@@ -1,8 +1,8 @@
 import type { TestContext } from 'node:test';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { WorkspaceStore } from '../src/workspace.ts';
-import { interceptEvery } from './containment/support/docker-transcript.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { WorkspaceStore } from '../../../src/workspace.ts';
+import { interceptEvery } from './docker-transcript.ts';
 
 export function traceAdmissionEffects(
   t: TestContext,

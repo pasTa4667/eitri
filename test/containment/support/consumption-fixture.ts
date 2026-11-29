@@ -4,14 +4,20 @@ import { mkdtemp, mkdir, realpath, rm, writeFile, readFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
 import type {
   FrozenBrowserConsumptionJournal,
   FrozenBrowserJournal,
-} from '../src/frozen-browser.ts';
-import { WorkspaceStore, caseId, repositoryId, virtualPath, sha256 } from '../src/workspace.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { dockerTranscript, useDocker } from './containment/support/docker-transcript.ts';
+} from '../../../src/frozen-browser.ts';
+import {
+  WorkspaceStore,
+  caseId,
+  repositoryId,
+  virtualPath,
+  sha256,
+} from '../../../src/workspace.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { dockerTranscript, useDocker } from './docker-transcript.ts';
 
 export function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

@@ -11,25 +11,25 @@ import {
   FrozenBrowserValidator,
   admitFrozenBrowserReport,
   admitFrozenBrowserConsumedReport,
-} from '../src/frozen-browser.ts';
+} from '../../../src/frozen-browser.ts';
 import type {
   FrozenBrowserConsumedRunKey,
   FrozenBrowserConsumedExpectation,
   FrozenBrowserJournalIdentity,
   HistoricalWorkerSelection,
-} from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
-import { digest } from '../src/domain.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture } from './frozen-browser-consumption-fixture.ts';
+} from '../../../src/frozen-browser.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { digest } from '../../../src/domain.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture } from '../support/consumption-fixture.ts';
 import {
   cleanupFixture,
   consumedRecord,
   otherAcceptance,
   selector,
   writeRows,
-} from './frozen-browser-cleanup-fixture.ts';
-import { interceptEvery } from './containment/support/docker-transcript.ts';
+} from '../support/cleanup-fixture.ts';
+import { interceptEvery } from '../support/docker-transcript.ts';
 
 const read = FrozenBrowserValidator.readConsumedReport;
 const png = {

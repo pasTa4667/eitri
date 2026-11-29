@@ -7,11 +7,11 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import { digest } from '../src/domain.ts';
-import { sha256 } from '../src/workspace.ts';
-import { acceptanceFixture } from './frozen-browser-acceptance-fixture.ts';
-import { journalRows, seedRun } from './controller-worker-association-fixture.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import { digest } from '../../../src/domain.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { acceptanceFixture } from '../support/acceptance-fixture.ts';
+import { journalRows, seedRun } from '../../controller-worker-association-fixture.ts';
 
 const authority = (): true => true;
 
@@ -113,9 +113,7 @@ for (const guardKind of ['async', 'promise'] as const)
       const child = spawnSync(
         process.execPath,
         [
-          fileURLToPath(
-            new URL('./frozen-browser-acceptance-authority-worker.ts', import.meta.url),
-          ),
+          fileURLToPath(new URL('./acceptance-authority-worker.ts', import.meta.url)),
           guardKind,
           keyState,
         ],
@@ -343,7 +341,7 @@ for (const point of ['before', 'after'] as const)
       );
       const before = journalRows(f.directory);
       const child = fork(
-        new URL('./frozen-browser-acceptance-crash-worker.ts', import.meta.url),
+        new URL('./acceptance-crash-worker.ts', import.meta.url),
         [f.directory, JSON.stringify(f.options.expectedIdentity), JSON.stringify(f.request), point],
         { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] },
       );

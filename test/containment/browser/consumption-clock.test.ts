@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
-import type { WorkspaceStore } from '../src/workspace.ts';
-import type { DockerResult } from '../src/containment/browser/index.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
+import type { WorkspaceStore } from '../../../src/workspace.ts';
+import type { DockerResult } from '../../../src/containment/browser/index.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
 
 const signal = () => new AbortController().signal;
 

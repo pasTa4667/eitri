@@ -5,7 +5,7 @@ import { mkdtemp, realpath, writeFile, lstat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import { Validation } from '../src/validation/index.ts';
 import { runNativeLiveTestingProbe } from '../prototypes/pi-native-repair.mjs';
 import { streamNativeLiveProbe } from '../prototypes/pi-native-stream.mjs';
@@ -88,15 +88,26 @@ for (const fault of [
       );
       let accepts = 0,
         consumes = 0;
-      const accept = FrozenBrowserValidator.prototype.accept;
-      t.mock.method(FrozenBrowserValidator.prototype, 'accept', async function (...args) {
-        accepts++;
-        if (fault === 'worker-acceptance') throw new Error('private-worker-error');
-        return accept.apply(this, args);
-      });
-      t.mock.method(FrozenBrowserValidator.prototype, 'consume', async () => {
-        consumes++;
-        throw new Error('private-consumption-error');
+      // Faults at the worker journal interface: a consumer's accept and consume (and the
+      // acceptance-only role, should the probe accept without consumption).
+      const faultAccept = (accept) =>
+        async function (...args) {
+          accepts++;
+          if (fault === 'worker-acceptance') throw new Error('private-worker-error');
+          return accept.apply(this, args);
+        };
+      t.mock.method(WorkerJournal.prototype, 'accept', faultAccept(WorkerJournal.prototype.accept));
+      const consumer = WorkerJournal.prototype.consumer;
+      t.mock.method(WorkerJournal.prototype, 'consumer', async function (...args) {
+        const held = await consumer.apply(this, args);
+        return Object.freeze({
+          ...held,
+          accept: faultAccept(held.accept),
+          consume: async () => {
+            consumes++;
+            throw new Error('private-consumption-error');
+          },
+        });
       });
       if (fault === 'native-settlement')
         t.mock.method(Validation.prototype, 'runCheck', async () => {

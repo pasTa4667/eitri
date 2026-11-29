@@ -10,8 +10,15 @@ import type {
   OfflineActionWorkspace,
   WorkerConsumedHistoryObservation,
 } from '../src/controller.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptance, FrozenBrowserRequest } from '../src/frozen-browser.ts';
+import {
+  DirectValidator,
+  WorkerJournal,
+  frozenBrowserRequest,
+} from '../src/containment/browser/index.ts';
+import type {
+  FrozenBrowserAcceptance,
+  FrozenBrowserRequest,
+} from '../src/containment/browser/index.ts';
 import { digest } from '../src/domain.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
 import { sha256, virtualPath, WorkspaceStore } from '../src/workspace.ts';
@@ -30,7 +37,7 @@ import {
   otherAcceptance,
   selector,
   writeRows,
-} from './frozen-browser-cleanup-fixture.ts';
+} from './containment/support/cleanup-fixture.ts';
 import { interceptEvery } from './containment/support/docker-transcript.ts';
 
 const pins = { state: 'unavailable', reason: 'not-retained-by-controller' };
@@ -87,11 +94,12 @@ function forbidEffects(t: test.TestContext) {
   interceptEvery(() => {
     throw Error('historical-query-called-client');
   }, t);
-  for (const method of ['save', 'saveNow', 'finalize', 'inventory', 'validate'])
-    t.mock.method(FrozenBrowserValidator.prototype, method as never, () => {
+  // Every journal role that can write, recover or execute; callers also compare the journal files.
+  for (const method of ['inventory', 'accept', 'consumer', 'reconcile'] as const)
+    t.mock.method(WorkerJournal.prototype, method, () => {
       throw Error(`historical-query-called-${method}`);
     });
-  t.mock.method(FrozenBrowserValidator, 'open', () => {
+  t.mock.method(DirectValidator, 'open', () => {
     throw Error('historical-query-opened-recovery');
   });
 }
@@ -259,7 +267,7 @@ test('inspectWorkerConsumedHistory preserves source validation and never acquire
   );
   const id = await f.add();
   await f.parked(id);
-  t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', () => {
+  t.mock.method(WorkerJournal.prototype, 'selection', () => {
     throw Error('unexpected-history-acquisition');
   });
   assert.deepEqual(await f.controller.inspectWorkerConsumedHistory(id, action), {
@@ -371,7 +379,7 @@ test('inspectWorkerConsumedHistory matches the complete request before legacy cl
     JSON.stringify(bad),
     action,
   );
-  t.mock.method(FrozenBrowserValidator, 'readHistoricalSelection', () => {
+  t.mock.method(WorkerJournal.prototype, 'selection', () => {
     throw Error('read-before-source-validation');
   });
   await assert.rejects(
@@ -483,32 +491,33 @@ for (const stage of ['lazy', 'acquiring', 'held', 'revoked-draining'] as const)
         return { type: 'infrastructure' };
       },
     });
-    const originalOpen = FrozenBrowserValidator.open;
-    t.mock.method(FrozenBrowserValidator, 'open', (async (
-      options: Parameters<typeof originalOpen>[0] & { mode?: string },
-    ) => {
-      const journal = await Reflect.apply(originalOpen, FrozenBrowserValidator, [options]);
-      if (options.mode !== 'consumption-only') return journal;
-      openEntered.resolve();
-      if (stage === 'acquiring') await releaseOpen.promise;
-      if (stage !== 'revoked-draining') return journal;
-      return {
-        ...journal,
-        close: async () => {
-          closeEntered.resolve();
-          await releaseClose.promise;
-          await journal.close();
-        },
-      };
-    }) as typeof originalOpen);
-    let reads = 0;
-    const originalRead = FrozenBrowserValidator.readHistoricalSelection;
+    const originalConsumer = WorkerJournal.prototype.consumer;
     t.mock.method(
-      FrozenBrowserValidator,
-      'readHistoricalSelection',
-      (options: Parameters<typeof originalRead>[0]) => {
+      WorkerJournal.prototype,
+      'consumer',
+      async function (this: WorkerJournal, ...args: Parameters<typeof originalConsumer>) {
+        const journal = await Reflect.apply(originalConsumer, this, args);
+        openEntered.resolve();
+        if (stage === 'acquiring') await releaseOpen.promise;
+        if (stage !== 'revoked-draining') return journal;
+        return {
+          ...journal,
+          close: async () => {
+            closeEntered.resolve();
+            await releaseClose.promise;
+            await journal.close();
+          },
+        };
+      },
+    );
+    let reads = 0;
+    const originalRead = WorkerJournal.prototype.selection;
+    t.mock.method(
+      WorkerJournal.prototype,
+      'selection',
+      function (this: WorkerJournal, ...args: Parameters<typeof originalRead>) {
         reads++;
-        return originalRead(options);
+        return Reflect.apply(originalRead, this, args);
       },
     );
     const id = await f.add();
@@ -547,52 +556,42 @@ for (const stage of ['lazy', 'acquiring', 'held', 'revoked-draining'] as const)
     assert.equal(journalRows(f.journalDirectory).meta.attempts, 0);
   });
 
-type HistoricalHandle = { records: unknown[]; guard(): Promise<void>; close(): void };
-const acquisition = FrozenBrowserValidator as unknown as {
-  acquireJournal(options: { historical?: true }): Promise<HistoricalHandle>;
-};
-
+// Holds one historical read at the journal interface: on `entry`, before the journal is acquired, or
+// on `return`, after it was released and before the selection reaches Validation.
 function gateHistorical(
   t: test.TestContext,
   events: string[],
-  stage: 'acquisition' | 'guard' = 'guard',
+  stage: 'entry' | 'return' = 'entry',
 ) {
   const entered = gate();
   const release = gate();
   t.after(() => release.resolve());
-  const original = acquisition.acquireJournal;
+  const original = WorkerJournal.prototype.selection;
   let reads = 0;
-  t.mock.method(acquisition, 'acquireJournal', async (options: { historical?: true }) => {
-    const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-    if (!options.historical) return journal;
-    const index = ++reads;
-    events.push(`acquired-${index}`);
-    if (index === 1 && stage === 'acquisition') {
-      entered.resolve();
-      await release.promise;
-    }
-    return {
-      ...journal,
-      guard: async () => {
-        events.push(`guard-${index}`);
-        if (index === 1 && stage === 'guard') {
+  t.mock.method(
+    WorkerJournal.prototype,
+    'selection',
+    async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+      const index = ++reads;
+      events.push(`acquired-${index}`);
+      const hold = async () => {
+        if (index === 1) {
           entered.resolve();
           await release.promise;
         }
-        await journal.guard();
-        events.push(`guarded-${index}`);
-      },
-      close: () => {
-        journal.close();
-        events.push(`closed-${index}`);
-      },
-    };
-  });
+      };
+      if (stage === 'entry') await hold();
+      const selected = await Reflect.apply(original, this, args);
+      events.push(`closed-${index}`);
+      if (stage === 'return') await hold();
+      return selected;
+    },
+  );
   return { entered, release };
 }
 
-for (const stage of ['acquisition', 'guard'] as const)
-  test(`inspectWorkerConsumedHistory holds the queue through ${stage} and closure while close drains both admitted reads`, async (t) => {
+for (const stage of ['entry', 'return'] as const)
+  test(`inspectWorkerConsumedHistory holds the queue through history ${stage} while close drains both admitted reads`, async (t) => {
     let action = '';
     const f = await fixture(t, {
       check: async (r) => {
@@ -629,22 +628,11 @@ for (const stage of ['acquisition', 'guard'] as const)
     );
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(closed, false);
-    assert.deepEqual(events, stage === 'acquisition' ? ['acquired-1'] : ['acquired-1', 'guard-1']);
+    assert.deepEqual(events, stage === 'entry' ? ['acquired-1'] : ['acquired-1', 'closed-1']);
     const catalogue = new DatabaseSync(join(f.directory, 'catalogue.sqlite'), { readOnly: true });
     assert.equal(catalogue.prepare('SELECT id FROM cases WHERE id=?').get(id)?.id, id);
     catalogue.close();
     await assert.rejects(openRunningController(f.options), /controller-already-open/);
-    await assert.rejects(
-      FrozenBrowserValidator.readHistoricalSelection({
-        directory: f.journalDirectory,
-        expectedIdentity: {
-          ownerId: accepted.ownerId,
-          configurationDigest: accepted.configurationDigest,
-        },
-        action: intent.request.action,
-      }),
-      /validator-already-open/,
-    );
     gated.release.resolve();
     const expected = {
       state: 'consumed',
@@ -664,30 +652,14 @@ for (const stage of ['acquisition', 'guard'] as const)
     assert.equal(closed, true);
     assert.deepEqual(events, [
       'acquired-1',
-      'guard-1',
-      'guarded-1',
       'closed-1',
       'acquired-2',
-      'guard-2',
-      'guarded-2',
       'closed-2',
       'workspace-close',
     ]);
     assert.deepEqual(await files(f.journalDirectory), before);
     t.mock.restoreAll();
-    assert.equal(
-      (
-        await FrozenBrowserValidator.readHistoricalSelection({
-          directory: f.journalDirectory,
-          expectedIdentity: {
-            ownerId: accepted.ownerId,
-            configurationDigest: accepted.configurationDigest,
-          },
-          action: intent.request.action,
-        })
-      )?.kind,
-      'consumed',
-    );
+    assert.equal((await f.journal.selection(intent.request.action))?.kind, 'consumed');
     await f.close();
   });
 
@@ -715,17 +687,20 @@ test(
     await callbackEntered.promise;
     const events: string[] = [];
     const gated = gateHistorical(t, events);
-    const originalOpen = FrozenBrowserValidator.open;
-    t.mock.method(FrozenBrowserValidator, 'open', (async (
-      options: Parameters<typeof originalOpen>[0] & { mode?: string },
-    ) => {
-      events.push(`open-${options.mode}`);
-      return Reflect.apply(originalOpen, FrozenBrowserValidator, [options]);
-    }) as typeof originalOpen);
+    for (const method of ['accept', 'consumer'] as const) {
+      const original = WorkerJournal.prototype[method] as (...args: unknown[]) => unknown;
+      t.mock.method(WorkerJournal.prototype, method, function (
+        this: WorkerJournal,
+        ...args: unknown[]
+      ) {
+        events.push(`open-${method}`);
+        return Reflect.apply(original, this, args);
+      } as never);
+    }
     const reading = f.controller.inspectWorkerConsumedHistory(id, action);
     await gated.entered.promise;
     const accepting = scope.workerAcceptance!.accept();
-    assert.deepEqual(events, ['acquired-1', 'guard-1']);
+    assert.deepEqual(events, ['acquired-1']);
     gated.release.resolve();
     assert.deepEqual(await reading, {
       state: 'absent',
@@ -733,13 +708,7 @@ test(
     });
     const accepted = await accepting;
     assert.deepEqual(accepted.request, sources(f.directory)[0].workerIntent.request);
-    assert.deepEqual(events, [
-      'acquired-1',
-      'guard-1',
-      'guarded-1',
-      'closed-1',
-      'open-acceptance-only',
-    ]);
+    assert.deepEqual(events, ['acquired-1', 'closed-1', 'open-accept']);
     finish.resolve();
     await f.parked(id);
   },
@@ -801,30 +770,27 @@ test(
     await selected.promise;
     const events: string[] = [];
     const gated = gateHistorical(t, events);
-    const originalOpen = FrozenBrowserValidator.open;
-    t.mock.method(FrozenBrowserValidator, 'open', (async (
-      options: Parameters<typeof originalOpen>[0] & { mode?: string },
-    ) => {
-      events.push(`open-${options.mode}`);
-      return Reflect.apply(originalOpen, FrozenBrowserValidator, [options]);
-    }) as typeof originalOpen);
+    for (const method of ['accept', 'consumer'] as const) {
+      const original = WorkerJournal.prototype[method] as (...args: unknown[]) => unknown;
+      t.mock.method(WorkerJournal.prototype, method, function (
+        this: WorkerJournal,
+        ...args: unknown[]
+      ) {
+        events.push(`open-${method}`);
+        return Reflect.apply(original, this, args);
+      } as never);
+    }
     const reading = f.controller.inspectWorkerConsumedHistory(id, action);
     await gated.entered.promise;
     dispatch.resolve();
     await callbackEntered.promise;
-    assert.deepEqual(events, ['acquired-1', 'guard-1']);
+    assert.deepEqual(events, ['acquired-1']);
     gated.release.resolve();
     assert.deepEqual(await reading, { state: 'absent', intent });
     const accepted = await accepting;
     assert.equal(accepted.request.action.epoch, sources(f.directory).at(-1).action.epoch);
     assert.notEqual(accepted.request.action.actionId, action);
-    assert.deepEqual(events, [
-      'acquired-1',
-      'guard-1',
-      'guarded-1',
-      'closed-1',
-      'open-consumption-only',
-    ]);
+    assert.deepEqual(events, ['acquired-1', 'closed-1', 'open-consumer']);
     finish.resolve();
     await retrying;
     await f.parked(id);
@@ -886,14 +852,7 @@ for (const failure of ['acquisition', 'guard', 'close'] as const)
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(unhandled, []);
     assert.deepEqual(await files(f.journalDirectory), before);
-    const selected = await FrozenBrowserValidator.readHistoricalSelection({
-      directory: f.journalDirectory,
-      expectedIdentity: {
-        ownerId: accepted.ownerId,
-        configurationDigest: accepted.configurationDigest,
-      },
-      action: intent.request.action,
-    });
+    const selected = await f.journal.selection(intent.request.action);
     assert.equal(selected?.kind, 'consumed');
     await f.reopen();
     const reopened = await f.controller.inspectWorkerConsumedHistory(id, action);
@@ -915,11 +874,8 @@ test('historical storage absence, foreign identity and external ownership reject
   await rename(f.journalDirectory, saved);
   await assert.rejects(f.controller.inspectWorkerConsumedHistory(id, action), { code: 'ENOENT' });
   await rename(saved, f.journalDirectory);
-  const held = await FrozenBrowserValidator.open({
-    directory: f.journalDirectory,
-    workspace: forbiddenWorkspace,
-    mode: 'journal-only',
-  });
+  // A consumer holds the directory until it closes; it never executes here.
+  const held = await f.journal.consumer({ workspace: forbiddenWorkspace });
   await assert.rejects(
     f.controller.inspectWorkerConsumedHistory(id, action),
     /validator-already-open/,

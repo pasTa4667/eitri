@@ -24,15 +24,21 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import type { FrozenBrowserJournal, RecoveryInventory } from '../src/frozen-browser.ts';
-import { digest } from '../src/domain.ts';
-import { profileNameDefinition } from '../src/profile-name-definition.ts';
-import { namespaceChrootPolicy } from '../prototypes/chromium/policy.mjs';
-import { checksum } from '../src/artifacts.ts';
-import { WorkspaceStore, caseId, repositoryId, requestId, virtualPath } from '../src/workspace.ts';
-import type { DockerClient } from '../src/containment/browser/index.ts';
-import { dockerTranscript, useDocker } from './containment/support/docker-transcript.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import type { FrozenBrowserJournal, RecoveryInventory } from '../../../src/frozen-browser.ts';
+import { digest } from '../../../src/domain.ts';
+import { profileNameDefinition } from '../../../src/profile-name-definition.ts';
+import { namespaceChrootPolicy } from '../../../prototypes/chromium/policy.mjs';
+import { checksum } from '../../../src/artifacts.ts';
+import {
+  WorkspaceStore,
+  caseId,
+  repositoryId,
+  requestId,
+  virtualPath,
+} from '../../../src/workspace.ts';
+import type { DockerClient } from '../../../src/containment/browser/index.ts';
+import { dockerTranscript, useDocker } from '../support/docker-transcript.ts';
 
 function processWitness(pid: string, ppid: string, nested = false) {
   return {
@@ -270,7 +276,7 @@ async function runTrustedDriver(
       '--input-type=module',
       '--eval',
       driverFixture,
-      fileURLToPath(new URL('../worker/frozen-browser/driver.mjs', import.meta.url)),
+      fileURLToPath(new URL('../../../worker/frozen-browser/driver.mjs', import.meta.url)),
       mode,
       JSON.stringify(processes),
       JSON.stringify(profileNameDefinition),
@@ -443,7 +449,9 @@ test('frozen engine preserves the legacy engine policy, rejects cross-policy exe
   const f = await fixture(t);
   await f.validator.close();
   const legacyPolicy = namespaceChrootPolicy(
-    await readFile(new URL('../prototypes/chromium/seccomp/docker-29.4.0.json', import.meta.url)),
+    await readFile(
+      new URL('../../../prototypes/chromium/seccomp/docker-29.4.0.json', import.meta.url),
+    ),
   );
   await writeFile(join(f.directory, 'seccomp.json'), legacyPolicy);
   const db = new DatabaseSync(join(f.directory, 'journal.sqlite'));
@@ -706,14 +714,14 @@ test('frozen browser COPY context fixes trusted asset mode 0555 and preserves sn
             JSON.stringify({
               ...JSON.parse(
                 await readFile(
-                  new URL('../worker/frozen-browser/scenario.json', import.meta.url),
+                  new URL('../../../worker/frozen-browser/scenario.json', import.meta.url),
                   'utf8',
                 ),
               ),
               profile: profileNameDefinition,
             }),
           )
-        : await readFile(new URL(`../worker/frozen-browser/${name}`, import.meta.url)),
+        : await readFile(new URL(`../../../worker/frozen-browser/${name}`, import.meta.url)),
     );
     assert.equal((await stat(join(extracted, name))).mode & 0o777, 0o444);
   }
@@ -1280,9 +1288,9 @@ test(
           script,
           `
       import { DatabaseSync } from 'node:sqlite';
-      import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
-      import { WorkspaceStore, virtualPath } from ${JSON.stringify(new URL('../src/workspace.ts', import.meta.url).href)};
-      import { dockerTranscript } from ${JSON.stringify(new URL('./containment/support/docker-transcript.ts', import.meta.url).href)};
+      import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../../../src/frozen-browser.ts', import.meta.url).href)};
+      import { WorkspaceStore, virtualPath } from ${JSON.stringify(new URL('../../../src/workspace.ts', import.meta.url).href)};
+      import { dockerTranscript } from ${JSON.stringify(new URL('../support/docker-transcript.ts', import.meta.url).href)};
       let committing = '';
       const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };
       const originalPrepare = DatabaseSync.prototype.prepare;
@@ -1831,8 +1839,8 @@ async function killJournalChild(
     script,
     `
     import { DatabaseSync } from 'node:sqlite';
-    import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../src/frozen-browser.ts', import.meta.url).href)};
-    import { dockerTranscript } from ${JSON.stringify(new URL('./containment/support/docker-transcript.ts', import.meta.url).href)};
+    import { FrozenBrowserValidator, frozenBrowserRequest } from ${JSON.stringify(new URL('../../../src/frozen-browser.ts', import.meta.url).href)};
+    import { dockerTranscript } from ${JSON.stringify(new URL('../support/docker-transcript.ts', import.meta.url).href)};
     const boundary = ${JSON.stringify(boundary)};
     let saving = '';
     const checkpoint = () => { process.stdout.write('checkpoint'); process.kill(process.pid, 'SIGSTOP'); };

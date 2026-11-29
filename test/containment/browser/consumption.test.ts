@@ -11,12 +11,12 @@ import {
   FrozenBrowserValidator,
   frozenBrowserRequest,
   admitFrozenBrowserReport,
-} from '../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptance } from '../src/frozen-browser.ts';
-import { digest } from '../src/domain.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture, deferred } from './frozen-browser-consumption-fixture.ts';
-import { gateCommand } from './containment/support/docker-transcript.ts';
+} from '../../../src/frozen-browser.ts';
+import type { FrozenBrowserAcceptance } from '../../../src/frozen-browser.ts';
+import { digest } from '../../../src/domain.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
+import { gateCommand } from '../support/docker-transcript.ts';
 
 const signal = () => new AbortController().signal;
 const allowance = () => 60000;
@@ -193,10 +193,7 @@ for (const guardKind of ['async', 'promise'] as const)
   test(`rejecting ${guardKind} consumption sampler is observed at entry and after staging`, () => {
     const child = spawnSync(
       process.execPath,
-      [
-        fileURLToPath(new URL('./frozen-browser-consumption-authority-worker.ts', import.meta.url)),
-        guardKind,
-      ],
+      [fileURLToPath(new URL('./consumption-authority-worker.ts', import.meta.url)), guardKind],
       {
         encoding: 'utf8',
         timeout: 30000,
@@ -402,7 +399,7 @@ for (const point of ['before', 'after'] as const)
       await f.journal.close();
       const before = journalRows(f.directory);
       const child = fork(
-        new URL('./frozen-browser-consumption-crash-worker.ts', import.meta.url),
+        new URL('./consumption-crash-worker.ts', import.meta.url),
         [
           f.directory,
           JSON.stringify(f.options.expectedIdentity),
@@ -455,7 +452,7 @@ for (const point of ['execution', 'recorded'] as const)
       await f.journal.close();
       await f.workspace.close();
       const child = fork(
-        new URL('./frozen-browser-consumption-crash-worker.ts', import.meta.url),
+        new URL('./consumption-crash-worker.ts', import.meta.url),
         [
           f.directory,
           JSON.stringify(f.options.expectedIdentity),

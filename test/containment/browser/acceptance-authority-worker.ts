@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptanceFixture } from './frozen-browser-acceptance-fixture.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
+import { acceptanceFixture } from '../support/acceptance-fixture.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
 
 const [guardKind, keyState] = process.argv.slice(2);
 

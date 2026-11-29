@@ -5,15 +5,15 @@ import {
   admitFrozenBrowserReport,
   frozenBrowserRequest,
   FrozenBrowserValidator,
-} from '../src/frozen-browser.ts';
+} from '../../../src/frozen-browser.ts';
 import type {
   FrozenBrowserConsumedExpectation,
   FrozenBrowserOutcome,
   FrozenBrowserExpectation,
-} from '../src/frozen-browser.ts';
-import { ControlError, digest } from '../src/domain.ts';
-import { checksum } from '../src/artifacts.ts';
-import { sha256 } from '../src/workspace.ts';
+} from '../../../src/frozen-browser.ts';
+import { ControlError, digest } from '../../../src/domain.ts';
+import { checksum } from '../../../src/artifacts.ts';
+import { sha256 } from '../../../src/workspace.ts';
 
 const caseId = '11111111-1111-1111-1111-111111111111';
 const actionId = '22222222-2222-2222-2222-222222222222';

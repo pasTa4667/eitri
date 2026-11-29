@@ -5,8 +5,7 @@ import { join } from 'node:path';
 import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
 import type { AdmittedCheckRequest } from '../src/domain.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserConsumptionJournal } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
 import { WorkspaceStore } from '../src/workspace.ts';
 import {
   gate,
@@ -93,14 +92,7 @@ for (const exit of ['return', 'throw', 'pause', 'interrupt'] as const)
       if (pendingView.state !== 'matched' || pendingView.run.state !== 'accepted')
         return assert.fail('missing acceptance');
       assert.equal(pendingView.run.consumption?.state, 'pending');
-      await assert.rejects(
-        FrozenBrowserValidator.open({
-          directory: f.journalDirectory,
-          workspace: {} as never,
-          mode: 'journal-only',
-        }),
-        /validator-already-open/,
-      );
+      await assert.rejects(f.journal.inventory(), /validator-already-open/);
       client.release();
       await assert.rejects(pending, /aborted|cancelled|revoked|allowance|dispatch/i);
       await pausing;
@@ -157,20 +149,19 @@ for (const stage of ['open', 'client', 'cleanup'] as const)
       const releaseOpen = gate();
       t.after(() => releaseOpen.resolve());
       const client = gateClient(t, stage === 'cleanup' ? 'cleanup' : 'version');
-      const original = FrozenBrowserValidator.open;
-      FrozenBrowserValidator.open = (async (
-        options: Parameters<typeof original>[0] & { mode?: string },
-      ) => {
-        const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-        if (options.mode === 'consumption-only' && stage === 'open') {
-          opened.resolve();
-          await releaseOpen.promise;
-        }
-        return journal;
-      }) as typeof original;
-      t.after(() => {
-        FrozenBrowserValidator.open = original;
-      });
+      const original = WorkerJournal.prototype.consumer;
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumer',
+        async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+          const journal = await Reflect.apply(original, this, args);
+          if (stage === 'open') {
+            opened.resolve();
+            await releaseOpen.promise;
+          }
+          return journal;
+        },
+      );
       const callback = gate();
       t.after(() => callback.resolve());
       let scope!: OfflineActionWorkspace;
@@ -213,14 +204,7 @@ for (const stage of ['open', 'client', 'cleanup'] as const)
       assert.equal(workspaceCloses, 0);
       assert.equal(callbackFinished, false);
       await assert.rejects(scope.workerConsumption!.consume(), /action-source-revoked/);
-      await assert.rejects(
-        FrozenBrowserValidator.open({
-          directory: f.journalDirectory,
-          workspace: {} as never,
-          mode: 'journal-only',
-        }),
-        /validator-already-open/,
-      );
+      await assert.rejects(f.journal.inventory(), /validator-already-open/);
       await assert.rejects(openRunningController(f.options), /controller-already-open/);
       releaseOpen.resolve();
       client.release();
@@ -238,13 +222,7 @@ for (const stage of ['open', 'client', 'cleanup'] as const)
           cache: 'retained',
         });
       }
-      const reader = await FrozenBrowserValidator.open({
-        directory: f.journalDirectory,
-        workspace: {} as never,
-        mode: 'journal-only',
-      });
-      assert.equal((await reader.inventory()).attempts, stage === 'open' ? 0 : 1);
-      await reader.close();
+      assert.equal((await f.journal.inventory()).attempts, stage === 'open' ? 0 : 1);
       await f.close();
       await f.reopen();
       await f.parked(id);
@@ -259,29 +237,26 @@ test(
   'delivery rechecks complete current authority after terminal worker result',
   { timeout: 30000 },
   async (t) => {
-    const original = FrozenBrowserValidator.open;
+    const original = WorkerJournal.prototype.consumer;
     const ready = gate();
     const release = gate();
     t.after(() => release.resolve());
-    FrozenBrowserValidator.open = (async (
-      options: Parameters<typeof original>[0] & { mode?: string },
-    ) => {
-      const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-      if (options.mode !== 'consumption-only') return journal;
-      const held = journal as unknown as FrozenBrowserConsumptionJournal;
-      return Object.freeze({
-        ...held,
-        consume: async (...args: Parameters<typeof held.consume>) => {
-          const result = await held.consume(...args);
-          ready.resolve();
-          await release.promise;
-          return result;
-        },
-      });
-    }) as typeof original;
-    t.after(() => {
-      FrozenBrowserValidator.open = original;
-    });
+    t.mock.method(
+      WorkerJournal.prototype,
+      'consumer',
+      async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+        const held = await Reflect.apply(original, this, args);
+        return Object.freeze({
+          ...held,
+          consume: async (...args: Parameters<typeof held.consume>) => {
+            const result = await held.consume(...args);
+            ready.resolve();
+            await release.promise;
+            return result;
+          },
+        });
+      },
+    );
     let denied = false;
     let actionId = '';
     const f = await consumptionController(t, {

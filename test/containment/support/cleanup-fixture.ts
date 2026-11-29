@@ -3,15 +3,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { digest } from '../src/domain.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
+import { digest } from '../../../src/domain.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserConsumedRunKey,
-} from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
-import { consumptionFixture } from './frozen-browser-consumption-fixture.ts';
-import { forbiddenWorkspace, journalRows } from './controller-worker-association-fixture.ts';
+} from '../../../src/frozen-browser.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import { consumptionFixture } from './consumption-fixture.ts';
+import { forbiddenWorkspace, journalRows } from '../../controller-worker-association-fixture.ts';
 
 export function writeRows(directory: string, rows: ReturnType<typeof journalRows>) {
   const db = new DatabaseSync(join(directory, 'journal.sqlite'));

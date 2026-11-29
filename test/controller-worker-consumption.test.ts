@@ -4,8 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { Controller } from '../src/controller.ts';
 import { openRunningController } from './helpers/running-controller.ts';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptance, FrozenBrowserConsumption } from '../src/frozen-browser.ts';
+import { WorkerJournal } from '../src/containment/browser/index.ts';
+import type {
+  FrozenBrowserAcceptance,
+  FrozenBrowserConsumption,
+} from '../src/containment/browser/index.ts';
 import {
   fixture,
   gate,
@@ -117,22 +120,19 @@ test('consumption requires explicit completed acceptance and never opens implici
   const opened = gate();
   const release = gate();
   t.after(() => release.resolve());
-  const original = FrozenBrowserValidator.open;
+  const original = WorkerJournal.prototype.consumer;
   let opens = 0;
-  FrozenBrowserValidator.open = (async (
-    options: Parameters<typeof original>[0] & { mode?: string },
-  ) => {
-    const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-    if (options.mode === 'consumption-only') {
+  t.mock.method(
+    WorkerJournal.prototype,
+    'consumer',
+    async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+      const journal = await Reflect.apply(original, this, args);
       opens++;
       opened.resolve();
       await release.promise;
-    }
-    return journal;
-  }) as typeof original;
-  t.after(() => {
-    FrozenBrowserValidator.open = original;
-  });
+      return journal;
+    },
+  );
   let denied = 0;
   const f = await consumptionController(t, {
     check: async (request, source) => {
@@ -301,20 +301,17 @@ for (const elapsed of [12345, 60000])
       const release = gate();
       t.after(() => release.resolve());
       let now = 1000;
-      const original = FrozenBrowserValidator.open;
-      FrozenBrowserValidator.open = (async (
-        options: Parameters<typeof original>[0] & { mode?: string },
-      ) => {
-        const journal = await Reflect.apply(original, FrozenBrowserValidator, [options]);
-        if (options.mode === 'consumption-only') {
+      const original = WorkerJournal.prototype.consumer;
+      t.mock.method(
+        WorkerJournal.prototype,
+        'consumer',
+        async function (this: WorkerJournal, ...args: Parameters<typeof original>) {
+          const journal = await Reflect.apply(original, this, args);
           opened.resolve();
           await release.promise;
-        }
-        return journal;
-      }) as typeof original;
-      t.after(() => {
-        FrozenBrowserValidator.open = original;
-      });
+          return journal;
+        },
+      );
       let result: FrozenBrowserConsumption | undefined;
       let denied = false;
       const f = await consumptionController(t, {

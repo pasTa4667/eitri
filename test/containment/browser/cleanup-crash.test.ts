@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { forbiddenWorkspace, journalRows } from './controller-worker-association-fixture.ts';
-import { consumptionFixture } from './frozen-browser-consumption-fixture.ts';
-import { cleanupFixture, selector, writeRows } from './frozen-browser-cleanup-fixture.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { forbiddenWorkspace, journalRows } from '../../controller-worker-association-fixture.ts';
+import { consumptionFixture } from '../support/consumption-fixture.ts';
+import { cleanupFixture, selector, writeRows } from '../support/cleanup-fixture.ts';
 
 async function killAtCheckpoint(t: test.TestContext, worker: string, args: string[]) {
   const child = fork(new URL(worker, import.meta.url), args, {
@@ -39,7 +39,7 @@ for (const point of ['execution', 'recorded'] as const)
       const f = await consumptionFixture(t);
       await f.journal.close();
       await f.workspace.close();
-      const message = await killAtCheckpoint(t, './frozen-browser-consumption-crash-worker.ts', [
+      const message = await killAtCheckpoint(t, './consumption-crash-worker.ts', [
         f.directory,
         JSON.stringify(f.options.expectedIdentity),
         JSON.stringify(f.accepted),
@@ -113,7 +113,7 @@ for (const point of [
       f.rows.runs[0].execution.run.ledger.container = { kind: 'intent' };
       writeRows(f.directory, f.rows);
       const { workspace: _workspace, ...wire } = f.cleanupOptions;
-      const message = await killAtCheckpoint(t, './frozen-browser-cleanup-crash-worker.ts', [
+      const message = await killAtCheckpoint(t, './cleanup-crash-worker.ts', [
         JSON.stringify(wire),
         point,
       ]);

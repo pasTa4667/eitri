@@ -4,11 +4,11 @@ import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../src/frozen-browser.ts';
-import { sha256 } from '../src/workspace.ts';
-import type { WorkspaceStore } from '../src/workspace.ts';
-import { journalRows } from './controller-worker-association-fixture.ts';
-import { useDocker } from './containment/support/docker-transcript.ts';
+import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import { sha256 } from '../../../src/workspace.ts';
+import type { WorkspaceStore } from '../../../src/workspace.ts';
+import { journalRows } from '../../controller-worker-association-fixture.ts';
+import { useDocker } from './docker-transcript.ts';
 
 export async function acceptanceFixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'eitri-worker-acceptance-')));

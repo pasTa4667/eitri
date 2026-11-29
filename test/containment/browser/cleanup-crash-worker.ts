@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { forbiddenWorkspace } from './controller-worker-association-fixture.ts';
-import { dockerTranscript } from './containment/support/docker-transcript.ts';
+import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
+import { dockerTranscript } from '../support/docker-transcript.ts';
 
 const [encoded, point] = process.argv.slice(2);
 // The parent's engine, rebuilt from the state file it shares beside the journal.
