@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
 import {
   admitFrozenBrowserConsumedReport,
   admitFrozenBrowserReport,
   frozenBrowserRequest,
-  FrozenBrowserValidator,
-} from '../../../src/frozen-browser.ts';
+} from '../../../src/containment/browser/index.ts';
 import type {
   FrozenBrowserConsumedExpectation,
-  FrozenBrowserOutcome,
   FrozenBrowserExpectation,
-} from '../../../src/frozen-browser.ts';
+  FrozenBrowserOutcome,
+} from '../../../src/containment/browser/types.ts';
 import { ControlError, digest } from '../../../src/domain.ts';
 import { checksum } from '../../../src/artifacts.ts';
 import { sha256 } from '../../../src/workspace.ts';

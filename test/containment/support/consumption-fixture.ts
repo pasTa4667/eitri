@@ -4,11 +4,11 @@ import { mkdtemp, mkdir, realpath, rm, writeFile, readFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import { frozenBrowserRequest } from '../../../src/containment/browser/index.ts';
 import type {
   FrozenBrowserConsumptionJournal,
   FrozenBrowserJournal,
-} from '../../../src/frozen-browser.ts';
+} from '../../../src/containment/browser/types.ts';
 import {
   WorkspaceStore,
   caseId,
@@ -18,6 +18,7 @@ import {
 } from '../../../src/workspace.ts';
 import { journalRows } from '../../controller-worker-association-fixture.ts';
 import { dockerTranscript, useDocker } from './docker-transcript.ts';
+import { openConsumption, openDirect } from '../../../src/containment/browser/worker-journal.ts';
 
 export function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -54,14 +55,14 @@ export async function consumptionFixture(t: TestContext, mode = 'normal') {
   assert.equal(provisioned.state, 'ready');
   if (provisioned.state !== 'ready') throw Error('not-ready');
   const frozen = await workspace.freeze(cid, provisioned.checkpoint.revision);
-  const raw = await FrozenBrowserValidator.open({ workspace, directory });
+  const raw = await openDirect({ workspace, directory });
   await raw.close();
   const { meta } = journalRows(directory);
   const expectedIdentity = {
     ownerId: String(meta.owner),
     configurationDigest: sha256(meta.configurationDigest),
   };
-  const options = { directory, workspace, expectedIdentity, mode: 'consumption-only' as const };
+  const options = { directory, workspace, expectedIdentity };
   const request = frozenBrowserRequest({
     frozen,
     action: { caseId: cid, actionId: randomUUID(), epoch: 1 },
@@ -79,7 +80,7 @@ export async function consumptionFixture(t: TestContext, mode = 'normal') {
     }
   });
   const open = async (): Promise<FrozenBrowserConsumptionJournal> => {
-    const handle = await FrozenBrowserValidator.open(options);
+    const handle = await openConsumption(options);
     handles.push(handle);
     return handle;
   };

@@ -17,13 +17,14 @@ import { openRunningController } from '../helpers/running-controller.ts';
 import { digest } from '../../src/domain.ts';
 import type { AdmittedCheckRequest } from '../../src/domain.ts';
 import { captureProfileNameFixture } from '../../src/fixture-profile-name.ts';
-import { FrozenBrowserValidator } from '../../src/frozen-browser.ts';
+import { WorkerJournal, createWorkerJournal } from '../../src/containment/browser/index.ts';
 import type {
   FrozenBrowserAcceptance,
   FrozenBrowserConsumption,
-  RecoveryRun,
-} from '../../src/frozen-browser.ts';
-import { repositoryId, virtualPath, WorkspaceStore } from '../../src/workspace.ts';
+} from '../../src/containment/browser/index.ts';
+
+type RecoveryRun = FrozenBrowserConsumption['run'];
+import { repositoryId, virtualPath } from '../../src/workspace.ts';
 
 if (
   process.env.EITRI_FROZEN_DOCKER_ACCEPTANCE !== '1' ||
@@ -99,9 +100,7 @@ test(
     console.log(`Profile diagnostics retained at ${root}`);
     const directory = join(root, 'controller');
     const journalDirectory = join(root, 'journal');
-    const workspaceDirectory = join(root, 'bootstrap-workspace');
     await mkdir(journalDirectory, { mode: 0o700 });
-    await mkdir(workspaceDirectory, { mode: 0o700 });
     let controller: Controller | undefined;
     const diagnostics: Record<string, unknown> = { root, captureDigest: captured.captureDigest };
     t.after(async () => {
@@ -113,34 +112,13 @@ test(
     });
     const base = await dockerRead(root, ['image', 'inspect', baseTag, '--format', '{{.Id}}']);
     assert.match(base, /^sha256:[0-9a-f]{64}$/);
-    const inventory = async (initialize = false) => {
-      const workspace = await WorkspaceStore.open({
-        directory: workspaceDirectory,
-        regressionDirectory: virtualPath('regression'),
-      });
-      try {
-        if (initialize) {
-          const validator = await FrozenBrowserValidator.open({
-            directory: journalDirectory,
-            workspace,
-          });
-          await validator.close();
-        }
-        const journal = await FrozenBrowserValidator.open({
-          directory: journalDirectory,
-          workspace,
-          mode: 'journal-only',
-        });
-        try {
-          return await journal.inventory();
-        } finally {
-          await journal.close();
-        }
-      } finally {
-        await workspace.close();
-      }
-    };
-    const initial = await inventory(true);
+    // Creating the journal yields the identity every later inventory is pinned to.
+    const journal = new WorkerJournal({
+      directory: journalDirectory,
+      identity: await createWorkerJournal(journalDirectory),
+    });
+    const inventory = () => journal.inventory();
+    const initial = await inventory();
     assert.equal(initial.attempts, 0);
     assert.deepEqual(initial.runs, []);
     const binding = {

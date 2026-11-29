@@ -463,12 +463,13 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - Delete the temporary wrappers.
 
 **Acceptance criteria:**
-- [ ] The old overloads and static readers no longer exist, and the exported type count meets the ADR-0009 target.
-- [ ] Every removed assertion has a removal-table row.
+- [x] The old overloads and static readers no longer exist, and the exported type count meets the ADR-0009 target: `index.ts` exports twelve validator types (eleven from `types.ts` plus `WorkerConsumer`) besides the three Docker client types, against 27 before.
+- [x] Every removed assertion has a removal-table row (`docs/testing.md`, "tests at the ADR-0009 interface").
 
 **Verification:**
-- [ ] `node --test test/containment/**/*.test.ts` passes.
-- [ ] `npm run verify` is green.
+- [x] `node --test test/containment/**/*.test.ts` passes.
+- [x] `npm run verify` is green: 2,597 tests (2,612 − 15 for the malformed-mode test, whose 14 cases tested the removed `mode` parameter).
+- Done: split into a `test:` commit (move the validator tests to `test/containment/`, retarget controller-level patches to `WorkerJournal`) and a `refactor:` commit (logic behind the interface, old entry points, transitional block and shim deleted). Containment tests use the internal role openers (`openInventory`, `openAcceptance`, `openConsumption`, `openDirect`) and readers behind the interface. `DirectValidator.open` also takes an optional `identity` pin, used by the profile-name probe. Private journal-step patches (`guard`, `save`, `saveNow`, `finalize`, `close`, `executeAdmitted`) are kept with justifying comments; no public seam or Docker command reaches them. `validator.ts` is 1,244 lines.
 
 **Dependencies:** C5a
 **Files:** `test/frozen-browser*.test.ts` (moved, 11 files and their fixtures), `src/containment/browser/index.ts`, `docs/testing.md`

@@ -2,7 +2,7 @@ import type { TestContext } from 'node:test';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
 import type {
   DockerClient,
   DockerRequest,
@@ -507,20 +507,21 @@ export function forbiddenDocker() {
 
 // Default Docker clients for validators opened without one, innermost last. The wrappers below are
 // installed once, when this module loads, and never removed, so tests that save and restore
-// `open` themselves (in any order relative to `useDocker`) cannot unwind them.
+// `acquireJournal` themselves (in any order relative to `useDocker`) cannot unwind them.
 const defaults: DockerClient[] = [];
-const open = FrozenBrowserValidator.open;
-const reconcile = FrozenBrowserValidator.reconcileConsumed;
-const withDefault = <T extends object>(options: T): T =>
-  defaults.length ? { docker: defaults.at(-1), ...options } : options;
-FrozenBrowserValidator.open = ((options: Parameters<typeof open>[0]) =>
-  Reflect.apply(open, FrozenBrowserValidator, [withDefault(options)])) as typeof open;
-FrozenBrowserValidator.reconcileConsumed = (options) =>
-  Reflect.apply(reconcile, FrozenBrowserValidator, [withDefault(options)]);
+// Every journal acquisition resolves its Docker client here (`docker ?? dockerCli()`), so this one
+// internal static is the seam: no public entry point exposes a default client.
+const acquire = FrozenBrowserValidator.acquireJournal;
+const withDefault = <T extends { docker?: DockerClient }>(options: T): T =>
+  defaults.length && options.docker === undefined
+    ? { ...options, docker: defaults.at(-1) }
+    : options;
+FrozenBrowserValidator.acquireJournal = ((options: Parameters<typeof acquire>[0]) =>
+  Reflect.apply(acquire, FrozenBrowserValidator, [withDefault(options)])) as typeof acquire;
 
 /**
- * Gives every FrozenBrowserValidator opened in this process without a `docker` option (for
- * instance by Controller's Validation module, which never passes one) the given trusted client.
+ * Gives every validator journal acquired in this process without a `docker` option (for instance
+ * by Controller's Validation module, which never passes one) the given trusted client.
  * Returns a restore function.
  */
 export function injectDocker(docker: DockerClient): () => void {

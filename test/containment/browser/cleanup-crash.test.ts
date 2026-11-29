@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
 import { forbiddenWorkspace, journalRows } from '../../controller-worker-association-fixture.ts';
 import { consumptionFixture } from '../support/consumption-fixture.ts';
 import { cleanupFixture, selector, writeRows } from '../support/cleanup-fixture.ts';
+import {
+  openInventory,
+  reconcileConsumed,
+} from '../../../src/containment/browser/worker-journal.ts';
 
 async function killAtCheckpoint(t: test.TestContext, worker: string, args: string[]) {
   const child = fork(new URL(worker, import.meta.url), args, {
@@ -60,7 +63,7 @@ for (const point of ['execution', 'recorded'] as const)
         workspace: forbiddenWorkspace,
         consumedRun: selector(before.runs[0]),
       };
-      const result = await FrozenBrowserValidator.reconcileConsumed(options);
+      const result = await reconcileConsumed(options);
       assert.equal(result.run.state, 'settled');
       assert.deepEqual(
         result.run.outcome,
@@ -149,7 +152,7 @@ for (const point of [
       );
       assert.deepEqual(await f.reconcile(), result);
       assert.deepEqual((await f.state()).calls, allCalls);
-      const journal = await FrozenBrowserValidator.open({ ...f.options, mode: 'journal-only' });
+      const journal = await openInventory({ ...f.options });
       assert.equal((await journal.inventory()).attempts, 1);
       await journal.close();
     },

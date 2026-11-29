@@ -1,12 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
 import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
+import { openAcceptance } from '../../../src/containment/browser/worker-journal.ts';
 
 const [directory, identity, request, point] = process.argv.slice(2);
-const journal = await FrozenBrowserValidator.open({
+const journal = await openAcceptance({
   directory,
   workspace: forbiddenWorkspace,
-  mode: 'acceptance-only',
   expectedIdentity: JSON.parse(identity),
 });
 const original = DatabaseSync.prototype.exec;

@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
 import { checksum } from '../../artifacts.ts';
 import { digest, fail } from '../../domain.ts';
-import { caseId, sha256 } from '../../workspace.ts';
+import { sha256 } from '../../workspace.ts';
 import type { WorkspaceStore } from '../../workspace.ts';
 import { dockerCli } from './docker-cli.ts';
 import type { DockerClient, DockerResult } from './docker-cli.ts';
@@ -24,7 +24,6 @@ import {
 import {
   acceptanceCapacity,
   acknowledgment,
-  consumedHistory,
   evidence,
   frozenBrowserRequest,
   guardJournalFiles,
@@ -63,22 +62,17 @@ import { admissionSnapshot } from './report.ts';
 import { tar } from './tar.ts';
 import type {
   FrozenBrowserAcceptance,
-  FrozenBrowserAcceptanceJournal,
   FrozenBrowserAdmissionObserver,
   FrozenBrowserCleanup,
   FrozenBrowserCleanupReconciliation,
-  FrozenBrowserConsumedReport,
   FrozenBrowserConsumedRunKey,
   FrozenBrowserConsumption,
-  FrozenBrowserConsumptionJournal,
   FrozenBrowserCurrentAllowance,
   FrozenBrowserEvidence,
-  FrozenBrowserJournal,
   FrozenBrowserJournalIdentity,
   FrozenBrowserOutcome,
   FrozenBrowserReport,
   FrozenBrowserRequest,
-  HistoricalWorkerSelection,
   RecoveryInventory,
   RecoveryRecord,
 } from './types.ts';
@@ -171,55 +165,18 @@ export class FrozenBrowserValidator {
     this.marker = marker;
     this.identities = identities;
   }
-  /** Requires an existing owned journal. Recovery may write SQLite but performs no worker effects. */
-  static open(options: {
+  /**
+   * Acquires the journal for one role and recovers it. Every role normalises interrupted pending
+   * runs; only direct validation creates a missing journal and finalises recorded or incomplete
+   * runs (cleanup may reach Docker). Roles are shaped in worker-journal.ts.
+   */
+  static async acquire(options: {
     workspace?: WorkspaceStore;
     directory: string;
     docker?: DockerClient;
-    mode: 'journal-only';
     expectedIdentity?: FrozenBrowserJournalIdentity;
-  }): Promise<FrozenBrowserJournal>;
-  static open(options: {
-    workspace?: WorkspaceStore;
-    directory: string;
-    docker?: DockerClient;
-    mode: 'acceptance-only';
-    expectedIdentity: FrozenBrowserJournalIdentity;
-  }): Promise<FrozenBrowserAcceptanceJournal>;
-  static open(options: {
-    workspace: WorkspaceStore;
-    directory: string;
-    docker?: DockerClient;
-    mode: 'consumption-only';
-    expectedIdentity: FrozenBrowserJournalIdentity;
-  }): Promise<FrozenBrowserConsumptionJournal>;
-  static open(options: {
-    workspace: WorkspaceStore;
-    directory: string;
-    docker?: DockerClient;
-    expectedIdentity?: FrozenBrowserJournalIdentity;
-  }): Promise<FrozenBrowserValidator>;
-  static async open(options: {
-    workspace?: WorkspaceStore;
-    directory: string;
-    docker?: DockerClient;
-    mode?: 'journal-only' | 'acceptance-only' | 'consumption-only';
-    expectedIdentity?: FrozenBrowserJournalIdentity;
-  }): Promise<
-    | FrozenBrowserValidator
-    | FrozenBrowserConsumptionJournal
-    | FrozenBrowserAcceptanceJournal
-    | FrozenBrowserJournal
-  > {
-    const mode = options.mode;
-    const workspace = options.workspace;
-    if (
-      mode !== undefined &&
-      mode !== 'journal-only' &&
-      mode !== 'acceptance-only' &&
-      mode !== 'consumption-only'
-    )
-      fail('invalid-validator-mode');
+    direct?: true;
+  }): Promise<FrozenBrowserValidator> {
     const expected =
       options.expectedIdentity === undefined
         ? undefined
@@ -227,14 +184,12 @@ export class FrozenBrowserValidator {
     const expectedIdentity = expected
       ? { ownerId: id(expected.ownerId), configurationDigest: sha256(expected.configurationDigest) }
       : undefined;
-    if ((mode === 'acceptance-only' || mode === 'consumption-only') && !expectedIdentity)
-      fail('worker-journal-identity-required');
     const validator = await FrozenBrowserValidator.acquireJournal({
-      workspace,
+      workspace: options.workspace,
       directory: resolve(options.directory),
       docker: options.docker,
       expectedIdentity,
-      storage: mode === undefined ? 'create-or-open' : 'existing-only',
+      storage: options.direct ? 'create-or-open' : 'existing-only',
     });
     try {
       for (const run of validator.runs) {
@@ -247,37 +202,12 @@ export class FrozenBrowserValidator {
           await validator.save(run);
         }
         if (
-          mode === undefined &&
+          options.direct &&
           (run.result.kind === 'recorded' ||
             (run.result.kind === 'settled' && run.result.report.cleanup.kind === 'incomplete'))
         )
           await validator.finalize(run);
       }
-      if (mode === 'consumption-only')
-        return Object.freeze({
-          accept: (request: FrozenBrowserRequest, assertCurrentAuthority: () => true) =>
-            validator.accept(request, assertCurrentAuthority),
-          consume: (
-            acceptance: FrozenBrowserAcceptance,
-            sample: FrozenBrowserCurrentAllowance,
-            signal: AbortSignal,
-            observeAdmission?: FrozenBrowserAdmissionObserver,
-          ) => validator.consume(acceptance, sample, signal, observeAdmission),
-          inventory: () => validator.inventory(),
-          close: () => validator.close(),
-        });
-      if (mode === 'acceptance-only')
-        return Object.freeze({
-          accept: (request: FrozenBrowserRequest, assertCurrentAuthority: () => true) =>
-            validator.accept(request, assertCurrentAuthority),
-          inventory: () => validator.inventory(),
-          close: () => validator.close(),
-        });
-      if (mode === 'journal-only')
-        return Object.freeze({
-          inventory: () => validator.inventory(),
-          close: () => validator.close(),
-        });
       return validator;
     } catch (error) {
       await validator.close();
@@ -300,203 +230,52 @@ export class FrozenBrowserValidator {
     }
   }
   /** Repairs one consumed run's historical cleanup without execution or evidence export. */
-  static async reconcileConsumed(
-    options: Readonly<{
-      workspace: WorkspaceStore;
-      directory: string;
-      docker?: DockerClient;
-      expectedIdentity: FrozenBrowserJournalIdentity;
-      consumedRun: FrozenBrowserConsumedRunKey;
-    }>,
+  async reconcile(
+    consumedRun: FrozenBrowserConsumedRunKey,
   ): Promise<FrozenBrowserCleanupReconciliation> {
-    const workspace = options.workspace;
-    const directory = resolve(options.directory);
-    if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
-    const expected = exact(admissionSnapshot(options.expectedIdentity), [
-      'ownerId',
-      'configurationDigest',
-    ]);
-    const expectedIdentity = {
-      ownerId: id(expected.ownerId),
-      configurationDigest: sha256(expected.configurationDigest),
-    };
-    const selected = exact(admissionSnapshot(options.consumedRun), [
-      'acceptanceId',
-      'runId',
-      'requestDigest',
-    ]);
-    const consumedRun: FrozenBrowserConsumedRunKey = {
-      acceptanceId: id(selected.acceptanceId),
-      runId: id(selected.runId),
-      requestDigest: sha256(selected.requestDigest),
-    };
-    const validator = await FrozenBrowserValidator.acquireJournal({
-      workspace,
-      directory,
-      docker: options.docker,
-      expectedIdentity,
-      storage: 'existing-only',
-    });
-    try {
-      const record = validator.records.find(
-        (record) =>
-          record.kind === 'consumed-acceptance' &&
-          record.acceptance.acceptanceId === consumedRun.acceptanceId &&
-          record.acceptance.requestDigest === consumedRun.requestDigest &&
-          record.execution.run.intent.runId === consumedRun.runId &&
-          record.execution.run.intent.requestDigest === consumedRun.requestDigest,
-      );
-      if (!record || record.kind !== 'consumed-acceptance')
-        return fail('validator-identity-conflict');
-      await validator.guard();
-      const run = record.execution.run;
-      if (run.result.kind === 'pending') {
-        run.result = {
-          kind: 'recorded',
-          outcome: { kind: 'uncertain', code: 'interrupted-run-no-replay' },
-          evidence: null,
-        };
-        await validator.save(run);
-      }
-      if (
-        run.result.kind === 'recorded' ||
-        (run.result.kind === 'settled' && run.result.report.cleanup.kind === 'incomplete')
-      )
-        await validator.finalize(run);
-      const observation = recoveryRun(run);
-      if (observation.state !== 'settled') return fail('validator-result-not-recorded');
-      return { acceptanceId: record.acceptance.acceptanceId, run: observation };
-    } finally {
-      await validator.close();
+    const record = this.records.find(
+      (record) =>
+        record.kind === 'consumed-acceptance' &&
+        record.acceptance.acceptanceId === consumedRun.acceptanceId &&
+        record.acceptance.requestDigest === consumedRun.requestDigest &&
+        record.execution.run.intent.runId === consumedRun.runId &&
+        record.execution.run.intent.requestDigest === consumedRun.requestDigest,
+    );
+    if (!record || record.kind !== 'consumed-acceptance')
+      return fail('validator-identity-conflict');
+    await this.guard();
+    const run = record.execution.run;
+    if (run.result.kind === 'pending') {
+      run.result = {
+        kind: 'recorded',
+        outcome: { kind: 'uncertain', code: 'interrupted-run-no-replay' },
+        evidence: null,
+      };
+      await this.save(run);
     }
+    if (
+      run.result.kind === 'recorded' ||
+      (run.result.kind === 'settled' && run.result.report.cleanup.kind === 'incomplete')
+    )
+      await this.finalize(run);
+    const observation = recoveryRun(run);
+    if (observation.state !== 'settled') return fail('validator-result-not-recorded');
+    return { acceptanceId: record.acceptance.acceptanceId, run: observation };
   }
-  /** Reads exactly one consumed run without recovery, worker effects, or report admission. */
-  static async readConsumedReport(
-    options: Readonly<{
-      directory: string;
-      expectedIdentity: FrozenBrowserJournalIdentity;
-      consumedRun: FrozenBrowserConsumedRunKey;
-    }>,
-  ): Promise<FrozenBrowserConsumedReport> {
-    const directory = resolve(options.directory);
-    if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
-    const expected = exact(admissionSnapshot(options.expectedIdentity), [
-      'ownerId',
-      'configurationDigest',
-    ]);
-    const expectedIdentity = {
-      ownerId: id(expected.ownerId),
-      configurationDigest: sha256(expected.configurationDigest),
-    };
-    const selected = exact(admissionSnapshot(options.consumedRun), [
-      'acceptanceId',
-      'runId',
-      'requestDigest',
-    ]);
-    const consumedRun: FrozenBrowserConsumedRunKey = {
-      acceptanceId: id(selected.acceptanceId),
-      runId: id(selected.runId),
-      requestDigest: sha256(selected.requestDigest),
-    };
-    const journal = await FrozenBrowserValidator.acquireJournal({
-      directory,
-      expectedIdentity,
-      storage: 'existing-only',
-      historical: true,
-    });
-    try {
-      const record = journal.records.find(
-        (record) =>
-          record.kind === 'consumed-acceptance' &&
-          record.acceptance.acceptanceId === consumedRun.acceptanceId &&
-          record.acceptance.requestDigest === consumedRun.requestDigest &&
-          record.execution.run.intent.runId === consumedRun.runId &&
-          record.execution.run.intent.requestDigest === consumedRun.requestDigest,
-      );
-      if (!record || record.kind !== 'consumed-acceptance')
-        return fail('validator-identity-conflict');
-      await journal.guard();
-      return structuredClone(consumedHistory(record));
-    } finally {
-      journal.close();
-    }
-  }
-  /** Selects one action's detached journal history without recovery or report admission. */
-  static async readHistoricalSelection(
-    options: Readonly<{
-      directory: string;
-      expectedIdentity: FrozenBrowserJournalIdentity;
-      action: Readonly<{ caseId: string; actionId: string; epoch: number }>;
-    }>,
-  ): Promise<HistoricalWorkerSelection | null> {
-    const directory = resolve(options.directory);
-    if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
-    const expected = exact(admissionSnapshot(options.expectedIdentity), [
-      'ownerId',
-      'configurationDigest',
-    ]);
-    const expectedIdentity = {
-      ownerId: id(expected.ownerId),
-      configurationDigest: sha256(expected.configurationDigest),
-    };
-    const selected = exact(admissionSnapshot(options.action), ['caseId', 'actionId', 'epoch']);
-    const action = {
-      caseId: caseId(selected.caseId),
-      actionId: id(selected.actionId),
-      epoch: integer(selected.epoch),
-    };
-    const journal = await FrozenBrowserValidator.acquireJournal({
-      directory,
-      expectedIdentity,
-      storage: 'existing-only',
-      historical: true,
-    });
-    try {
-      const record = journal.records.find((record) => {
-        const request = recordRequest(record);
-        return (
-          request.action.caseId === action.caseId &&
-          request.action.actionId === action.actionId &&
-          request.action.epoch === action.epoch
-        );
-      });
-      let selection: HistoricalWorkerSelection | null = null;
-      if (record?.kind === 'execution') {
-        const { intent } = record.run;
-        selection = {
-          kind: 'legacy-execution',
-          request: intent.request,
-          requestDigest: sha256(intent.requestDigest),
-          configurationDigest: sha256(intent.configurationDigest),
-          runId: intent.runId,
-        };
-      } else if (record) {
-        const acceptance = acknowledgment(recordAcceptance(record)!);
-        selection =
-          record.kind === 'offline-acceptance'
-            ? { kind: 'accepted-unconsumed', acceptance }
-            : { kind: 'consumed', acceptance, history: consumedHistory(record) };
-      }
-      await journal.guard();
-      return structuredClone(selection);
-    } finally {
-      journal.close();
-    }
-  }
-  private static acquireJournal(options: {
+  static acquireJournal(options: {
     directory: string;
     expectedIdentity: FrozenBrowserJournalIdentity;
     storage: 'existing-only';
     historical: true;
   }): Promise<HistoricalJournal>;
-  private static acquireJournal(options: {
+  static acquireJournal(options: {
     workspace?: WorkspaceStore;
     directory: string;
     docker?: DockerClient;
     expectedIdentity?: FrozenBrowserJournalIdentity;
     storage: 'create-or-open' | 'existing-only';
   }): Promise<FrozenBrowserValidator>;
-  private static async acquireJournal(options: {
+  static async acquireJournal(options: {
     workspace?: WorkspaceStore;
     directory: string;
     docker?: DockerClient;
@@ -537,7 +316,7 @@ export class FrozenBrowserValidator {
       throw error;
     }
   }
-  private inventory(): Promise<RecoveryInventory> {
+  inventory(): Promise<RecoveryInventory> {
     if (this.closing || this.broken) return Promise.resolve().then(() => fail('validator-closed'));
     const read = this.journalQueue.then(async () => {
       await this.guard();
@@ -601,7 +380,7 @@ export class FrozenBrowserValidator {
       throw error;
     }
   }
-  private accept(
+  accept(
     value: FrozenBrowserRequest,
     assertCurrentAuthority: () => true,
   ): Promise<FrozenBrowserAcceptance> {
@@ -675,7 +454,7 @@ export class FrozenBrowserValidator {
     this.journalQueue = operation.catch(() => {});
     return operation;
   }
-  private consume(
+  consume(
     value: FrozenBrowserAcceptance,
     sample: FrozenBrowserCurrentAllowance,
     signal: AbortSignal,

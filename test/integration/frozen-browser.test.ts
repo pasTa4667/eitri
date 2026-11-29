@@ -11,8 +11,11 @@ import { channel } from 'node:diagnostics_channel';
 import { ChildProcess } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../../src/frozen-browser.ts';
-import type { FrozenBrowserReport, FrozenBrowserRequest } from '../../src/frozen-browser.ts';
+import { DirectValidator, frozenBrowserRequest } from '../../src/containment/browser/index.ts';
+import type {
+  FrozenBrowserReport,
+  FrozenBrowserRequest,
+} from '../../src/containment/browser/index.ts';
 import {
   WorkspaceStore,
   caseId,
@@ -106,7 +109,7 @@ async function fixture(t: TestContext, initial = html('A')) {
   });
   if (workspace.state !== 'ready') throw new Error('workspace-not-ready');
   const frozen = await store.freeze(cid, workspace.checkpoint.revision);
-  const validator = await FrozenBrowserValidator.open({ workspace: store, directory });
+  const validator = await DirectValidator.open({ workspace: store, directory });
   defer(() => validator.close());
   const request = frozenBrowserRequest({
     frozen,
@@ -506,13 +509,13 @@ test(
       childScript,
       `
     import {channel} from 'node:diagnostics_channel';
-    import {FrozenBrowserValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/frozen-browser.ts', import.meta.url).href)};
+    import {DirectValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/containment/browser/index.ts', import.meta.url).href)};
     import {WorkspaceStore,virtualPath} from ${JSON.stringify(new URL('../../src/workspace.ts', import.meta.url).href)};
     channel('child_process').subscribe(({process:child})=>child.once('spawn',()=>{
       if(child.spawnargs.includes('start')) {process.stdout.write('started');process.kill(process.pid,'SIGSTOP');}
     }));
     const store=await WorkspaceStore.open({directory:${JSON.stringify(f.workspaceDirectory)},regressionDirectory:virtualPath('test/regression')});
-    const validator=await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
+    const validator=await DirectValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
     await validator.validate(frozenBrowserRequest(${JSON.stringify(request)}),new AbortController().signal);
   `,
     );
@@ -569,7 +572,7 @@ test(
       regressionDirectory: virtualPath('test/regression'),
     });
     f.defer(() => store.close());
-    const validator = await FrozenBrowserValidator.open({
+    const validator = await DirectValidator.open({
       workspace: store,
       directory: f.directory,
     });
@@ -601,7 +604,7 @@ test(
           script,
           `
       import {DatabaseSync} from 'node:sqlite';
-      import {FrozenBrowserValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/frozen-browser.ts', import.meta.url).href)};
+      import {DirectValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/containment/browser/index.ts', import.meta.url).href)};
       import {WorkspaceStore,virtualPath} from ${JSON.stringify(new URL('../../src/workspace.ts', import.meta.url).href)};
       const phase=${JSON.stringify(phase)};
       const checkpoint=()=>{process.stdout.write('checkpoint');process.kill(process.pid,'SIGSTOP');};
@@ -628,7 +631,7 @@ test(
         return value;
       };
       const store=await WorkspaceStore.open({directory:${JSON.stringify(f.workspaceDirectory)},regressionDirectory:virtualPath('test/regression')});
-      const validator=await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
+      const validator=await DirectValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
       await validator.validate(frozenBrowserRequest(${JSON.stringify(f.request)}),new AbortController().signal);
     `,
         );
@@ -662,7 +665,7 @@ test(
           regressionDirectory: virtualPath('test/regression'),
         });
         f.defer(() => store.close());
-        const validator = await FrozenBrowserValidator.open({
+        const validator = await DirectValidator.open({
           workspace: store,
           directory: f.directory,
         });
@@ -688,7 +691,7 @@ test(
           assert.ok(removeDependent);
           await removeDependent();
           await validator.close();
-          const reconciled = await FrozenBrowserValidator.open({
+          const reconciled = await DirectValidator.open({
             workspace: store,
             directory: f.directory,
           });
@@ -722,7 +725,7 @@ test(
       );
     }
     await f.validator.close();
-    const reopened = await FrozenBrowserValidator.open({
+    const reopened = await DirectValidator.open({
       workspace: f.store,
       directory: f.directory,
     });
@@ -773,7 +776,7 @@ test(
     const owner = await readFile(join(f.directory, 'owner.json'), 'utf8');
     await f.validator.close();
     assert.equal(await readFile(join(f.directory, 'owner.json'), 'utf8'), owner);
-    const reopened = await FrozenBrowserValidator.open({
+    const reopened = await DirectValidator.open({
       workspace: f.store,
       directory: f.directory,
     });
@@ -805,7 +808,7 @@ test(
       script,
       `
     import {DatabaseSync} from 'node:sqlite';
-    import {FrozenBrowserValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/frozen-browser.ts', import.meta.url).href)};
+    import {DirectValidator,frozenBrowserRequest} from ${JSON.stringify(new URL('../../src/containment/browser/index.ts', import.meta.url).href)};
     import {WorkspaceStore,virtualPath} from ${JSON.stringify(new URL('../../src/workspace.ts', import.meta.url).href)};
     let acquired=false;
     const prepare=DatabaseSync.prototype.prepare;
@@ -827,7 +830,7 @@ test(
       return result;
     };
     const store=await WorkspaceStore.open({directory:${JSON.stringify(f.workspaceDirectory)},regressionDirectory:virtualPath('test/regression')});
-    const validator=await FrozenBrowserValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
+    const validator=await DirectValidator.open({workspace:store,directory:${JSON.stringify(f.directory)}});
     await validator.validate(frozenBrowserRequest(${JSON.stringify(request)}),new AbortController().signal);
   `,
     );
@@ -869,7 +872,7 @@ test(
       regressionDirectory: virtualPath('test/regression'),
     });
     f.defer(() => store.close());
-    const validator = await FrozenBrowserValidator.open({
+    const validator = await DirectValidator.open({
       workspace: store,
       directory: f.directory,
     });

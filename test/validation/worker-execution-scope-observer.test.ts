@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkerExecutionScope } from '../../src/validation/worker-execution-scope.ts';
-import type { FrozenBrowserAdmissionObserver } from '../../src/frozen-browser.ts';
+import type { WorkerConsumer } from '../../src/containment/browser/index.ts';
+
+type FrozenBrowserAdmissionObserver = NonNullable<Parameters<WorkerConsumer['consume']>[3]>;
 import { consumptionFixture, deferred } from '../containment/support/consumption-fixture.ts';
 import { journalRows } from '../controller-worker-association-fixture.ts';
 import { traceAdmissionEffects } from '../containment/support/admission-effects.ts';

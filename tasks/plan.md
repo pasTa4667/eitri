@@ -101,7 +101,7 @@ T0 baseline + test layout + architecture test
 - [x] C3: Extract the run journal
 - [x] C4: Design the narrowed validator interface (design-it-twice, ADR-0009)
 - [x] C5a: Implement the interface; migrate the Validation module and prototypes
-- [ ] C5b: Migrate tests; delete the old entry points
+- [x] C5b: Migrate tests; delete the old entry points
 - [ ] **Checkpoint C** (human review)
 
 ## Testing strategy

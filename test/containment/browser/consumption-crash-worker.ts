@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
 import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
 import { WorkspaceStore, virtualPath } from '../../../src/workspace.ts';
 import { join } from 'node:path';
 import { dockerTranscript } from '../support/docker-transcript.ts';
+import { openConsumption } from '../../../src/containment/browser/worker-journal.ts';
 
 const [directory, identity, accepted, point] = process.argv.slice(2);
 const workspace =
@@ -15,11 +15,10 @@ const workspace =
     : forbiddenWorkspace;
 // The parent's engine, rebuilt from the state file it shares beside the journal.
 const docker = dockerTranscript(join(directory, '..', 'transcript.json'));
-const journal = await FrozenBrowserValidator.open({
+const journal = await openConsumption({
   directory,
   workspace,
   docker,
-  mode: 'consumption-only',
   expectedIdentity: JSON.parse(identity),
 });
 const original = DatabaseSync.prototype.exec;

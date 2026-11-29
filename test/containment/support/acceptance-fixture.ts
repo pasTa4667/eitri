@@ -4,11 +4,12 @@ import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { FrozenBrowserValidator, frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import { frozenBrowserRequest } from '../../../src/containment/browser/index.ts';
 import { sha256 } from '../../../src/workspace.ts';
 import type { WorkspaceStore } from '../../../src/workspace.ts';
 import { journalRows } from '../../controller-worker-association-fixture.ts';
 import { useDocker } from './docker-transcript.ts';
+import { openAcceptance, openDirect } from '../../../src/containment/browser/worker-journal.ts';
 
 export async function acceptanceFixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'eitri-worker-acceptance-')));
@@ -28,7 +29,7 @@ export async function acceptanceFixture(t: TestContext) {
     throw Error('forbidden-client');
   };
   useDocker(t, docker);
-  const raw = await FrozenBrowserValidator.open({ directory, workspace });
+  const raw = await openDirect({ directory, workspace });
   assert.throws(() => Reflect.get(workspace, 'readFrozen'), /forbidden-frozen-read/);
   assert.throws(() => docker(), /forbidden-client/);
   assert.deepEqual({ reads, clients }, { reads: 1, clients: 1 });
@@ -39,7 +40,7 @@ export async function acceptanceFixture(t: TestContext) {
     ownerId: meta.owner as string,
     configurationDigest: sha256(meta.configurationDigest),
   };
-  const options = { directory, workspace, expectedIdentity, mode: 'acceptance-only' as const };
+  const options = { directory, workspace, expectedIdentity };
   const caseId = randomUUID();
   const request = frozenBrowserRequest({
     frozen: { caseId, revision: 'a'.repeat(40), manifestDigest: 'b'.repeat(64) },
@@ -63,7 +64,7 @@ export async function acceptanceFixture(t: TestContext) {
     options,
     request,
     async open() {
-      const handle = await FrozenBrowserValidator.open(options);
+      const handle = await openAcceptance(options);
       handles.push(handle);
       return handle;
     },

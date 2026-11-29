@@ -10,11 +10,13 @@ import { once } from 'node:events';
 import { captureProfileNameFixture } from '../../src/fixture-profile-name.ts';
 import { checksum, validateOutput } from '../../src/artifacts.ts';
 import {
-  FrozenBrowserValidator,
-  frozenBrowserRequest,
+  DirectValidator,
+  WorkerJournal,
   admitFrozenBrowserReport,
-} from '../../src/frozen-browser.ts';
-import type { FrozenBrowserReport } from '../../src/frozen-browser.ts';
+  createWorkerJournal,
+  frozenBrowserRequest,
+} from '../../src/containment/browser/index.ts';
+import type { FrozenBrowserReport } from '../../src/containment/browser/index.ts';
 import {
   WorkspaceStore,
   caseId,
@@ -111,24 +113,8 @@ async function fixture(t: TestContext) {
   });
   if (workspace.state !== 'ready') throw Error('workspace-not-ready');
   const frozen = await store.freeze(cid, workspace.checkpoint.revision);
-  let validator = await FrozenBrowserValidator.open({ workspace: store, directory });
-  await validator.close();
-  const history = await FrozenBrowserValidator.open({
-    workspace: store,
-    directory,
-    mode: 'journal-only',
-  });
-  const inventory = await history.inventory();
-  await history.close();
-  const identity = {
-    ownerId: inventory.ownerId,
-    configurationDigest: inventory.configurationDigest,
-  };
-  validator = await FrozenBrowserValidator.open({
-    workspace: store,
-    directory,
-    expectedIdentity: identity,
-  });
+  const identity = await createWorkerJournal(directory);
+  const validator = await DirectValidator.open({ workspace: store, directory, identity });
   t.after(() => validator.close());
   const request = frozenBrowserRequest({
     frozen,
@@ -280,30 +266,14 @@ test(
       );
     assert.deepEqual(await f.store.readFrozen(f.frozen, signal()), originalFrozen);
     await f.validator.close();
-    const journal = await FrozenBrowserValidator.open({
-      workspace: f.store,
-      directory: f.directory,
-      mode: 'journal-only',
-      expectedIdentity: f.identity,
-    });
+    const journal = new WorkerJournal({ directory: f.directory, identity: f.identity });
     const inventory = await journal.inventory();
     assert.equal(inventory.runs.length, 9);
     assert.equal(
       inventory.runs.every((run) => run.request.scenarioId === 'profile-name-v1'),
       true,
     );
-    await journal.close();
-    const reopened = await FrozenBrowserValidator.open({
-      workspace: f.store,
-      directory: f.directory,
-      mode: 'journal-only',
-      expectedIdentity: f.identity,
-    });
-    try {
-      assert.deepEqual(await reopened.inventory(), inventory);
-    } finally {
-      await reopened.close();
-    }
+    assert.deepEqual(await journal.inventory(), inventory);
     await f.currentResources();
     const after = await captureProfileNameFixture(
       process.env.EITRI_PROFILE_NAME_FIXTURE_DIRECTORY!,

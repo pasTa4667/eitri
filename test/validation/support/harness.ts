@@ -16,12 +16,8 @@ import type {
   Case,
   CheckCallbackResult,
 } from '../../../src/domain.ts';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
-import {
-  forbiddenWorkspace,
-  journalRows,
-  offline,
-} from '../../controller-worker-association-fixture.ts';
+import { createWorkerJournal } from '../../../src/containment/browser/index.ts';
+import { offline } from '../../controller-worker-association-fixture.ts';
 import { dockerTranscript, useDocker } from '../../containment/support/docker-transcript.ts';
 
 export type CheckAdapter = (
@@ -64,20 +60,10 @@ export async function harness(t: TestContext, setup: Setup = {}) {
   if (setup.worker) {
     const journalDirectory = join(root, 'journal');
     await mkdir(journalDirectory, { mode: 0o700 });
-    await (
-      await FrozenBrowserValidator.open({
-        directory: journalDirectory,
-        workspace: forbiddenWorkspace,
-      })
-    ).close();
-    const { meta } = journalRows(journalDirectory);
+    const identity = await createWorkerJournal(journalDirectory);
     options = {
       ...options,
-      offlineWorkerJournal: {
-        directory: journalDirectory,
-        ownerId: meta.owner,
-        configurationDigest: meta.configurationDigest,
-      },
+      offlineWorkerJournal: { directory: journalDirectory, ...identity },
       offlineWorkerAcceptance: true,
       offlineWorkerConsumption: true,
     };

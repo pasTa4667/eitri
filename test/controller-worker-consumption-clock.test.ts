@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { OfflineActionWorkspace } from '../src/controller.ts';
-import type { FrozenBrowserAcceptance, FrozenBrowserConsumption } from '../src/frozen-browser.ts';
+import type {
+  FrozenBrowserAcceptance,
+  FrozenBrowserConsumption,
+} from '../src/containment/browser/index.ts';
 import { journalRows } from './controller-worker-association-fixture.ts';
 import { consumptionController } from './controller-worker-consumption-fixture.ts';
 

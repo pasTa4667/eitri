@@ -70,12 +70,13 @@ test('src/validation/ never passes a Docker client to the browser validator', as
   assert.deepEqual(violations, []);
 });
 
-// ADR-0009: roles are capabilities, not string modes; the old import path is a test-only shim (C5b deletes it).
-test('src/ and prototypes/ use the browser validator interface, not its modes or old path', async () => {
+// ADR-0009: roles are capabilities, not string modes, and the validator class stays internal.
+test('code outside the browser module uses its interface, not modes or the validator class', async () => {
   const violations: string[] = [];
-  for (const directory of ['src', 'prototypes', 'scripts'])
+  for (const directory of ['src', 'prototypes', 'scripts', 'test'])
     for (const file of await sources(directory)) {
-      if (within(file, 'src/containment/browser') || file === 'src/frozen-browser.ts') continue;
+      if (within(file, 'src/containment/browser') || within(file, 'test/containment')) continue;
+      if (file === 'test/architecture.test.ts') continue;
       const text = await readFile(posix.join(root, file), 'utf8');
       if (
         /['"](?:journal|acceptance|consumption)-only['"]|FrozenBrowserValidator|frozen-browser\.ts/.test(

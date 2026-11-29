@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { checksum } from '../../../src/artifacts.ts';
 import { digest } from '../../../src/domain.ts';
-import { frozenBrowserRequest } from '../../../src/frozen-browser.ts';
+import { frozenBrowserRequest } from '../../../src/containment/browser/index.ts';
 import { classify, protocol } from '../../../src/containment/browser/observation.ts';
 import type { WorkerAssets } from '../../../src/containment/browser/observation.ts';
 import { workerWire } from '../support/docker-transcript.ts';

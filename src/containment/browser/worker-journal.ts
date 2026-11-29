@@ -2,19 +2,26 @@
 // handle held, is the role: inventory and history reads perform no Docker effects, acceptance cannot
 // execute, and only a consumer (or the direct validator) takes a workspace or a Docker client.
 //
-// Transitional (C5a): each entry point calls the validator's old static openers and readers at call
-// time, so tests that patch those statics keep observing these calls. C5b moves the logic here.
+// The exported role openers and readers below the public classes are internal to
+// src/containment/browser/ (index.ts does not export them); the module's own tests use them.
+import { resolve } from 'node:path';
 import { fail } from '../../domain.ts';
+import { caseId, sha256 } from '../../workspace.ts';
 import type { WorkspaceStore } from '../../workspace.ts';
 import type { DockerClient } from './docker-cli.ts';
+import { acknowledgment, consumedHistory, recordAcceptance, recordRequest } from './journal.ts';
+import { admissionSnapshot } from './report.ts';
 import type {
   FrozenBrowserAcceptance,
+  FrozenBrowserAcceptanceJournal,
   FrozenBrowserAdmissionObserver,
   FrozenBrowserCleanupReconciliation,
   FrozenBrowserConsumedReport,
   FrozenBrowserConsumedRunKey,
   FrozenBrowserConsumption,
+  FrozenBrowserConsumptionJournal,
   FrozenBrowserCurrentAllowance,
+  FrozenBrowserJournal,
   FrozenBrowserJournalIdentity,
   FrozenBrowserReport,
   FrozenBrowserRequest,
@@ -22,22 +29,10 @@ import type {
   RecoveryInventory,
 } from './types.ts';
 import { FrozenBrowserValidator } from './validator.ts';
+import { exact, id, integer } from './values.ts';
 
 /** A held consumption handle: the only journal role that can execute, and only accepted requests. */
-export type WorkerConsumer = Readonly<{
-  accept(
-    request: FrozenBrowserRequest,
-    assertCurrentAuthority: () => true,
-  ): Promise<FrozenBrowserAcceptance>;
-  consume(
-    acceptance: FrozenBrowserAcceptance,
-    sampleCurrentAllowance: FrozenBrowserCurrentAllowance,
-    signal: AbortSignal,
-    observeAdmission?: FrozenBrowserAdmissionObserver,
-  ): Promise<FrozenBrowserConsumption>;
-  inventory(): Promise<RecoveryInventory>;
-  close(): Promise<void>;
-}>;
+export type WorkerConsumer = FrozenBrowserConsumptionJournal;
 
 export type WorkerJournalLocation = Readonly<{
   directory: string;
@@ -68,9 +63,8 @@ export class WorkerJournal {
   }
   /** Normalises interrupted pending runs, then reads the inventory. No Docker effects. */
   async inventory(): Promise<RecoveryInventory> {
-    const journal = await FrozenBrowserValidator.open({
+    const journal = await openInventory({
       directory: this.directory,
-      mode: 'journal-only',
       expectedIdentity: this.identity,
     });
     try {
@@ -85,9 +79,8 @@ export class WorkerJournal {
     assertCurrentAuthority: () => true,
   ): Promise<FrozenBrowserAcceptance> {
     if (typeof assertCurrentAuthority !== 'function') fail('invalid-worker-authority-guard');
-    const journal = await FrozenBrowserValidator.open({
+    const journal = await openAcceptance({
       directory: this.directory,
-      mode: 'acceptance-only',
       expectedIdentity: this.identity,
     });
     try {
@@ -103,17 +96,16 @@ export class WorkerJournal {
   consumer(
     options: Readonly<{ workspace: WorkspaceStore; docker?: DockerClient }>,
   ): Promise<WorkerConsumer> {
-    return FrozenBrowserValidator.open({
+    return openConsumption({
       directory: this.directory,
       workspace: options.workspace,
       ...client(options.docker),
-      mode: 'consumption-only',
       expectedIdentity: this.identity,
     });
   }
   /** Reads exactly one consumed run without recovery, worker effects or report admission. */
   consumedReport(consumedRun: FrozenBrowserConsumedRunKey): Promise<FrozenBrowserConsumedReport> {
-    return FrozenBrowserValidator.readConsumedReport({
+    return readConsumedReport({
       directory: this.directory,
       expectedIdentity: this.identity,
       consumedRun,
@@ -123,7 +115,7 @@ export class WorkerJournal {
   selection(
     action: Readonly<{ caseId: string; actionId: string; epoch: number }>,
   ): Promise<HistoricalWorkerSelection | null> {
-    return FrozenBrowserValidator.readHistoricalSelection({
+    return readHistoricalSelection({
       directory: this.directory,
       expectedIdentity: this.identity,
       action,
@@ -134,7 +126,7 @@ export class WorkerJournal {
     consumedRun: FrozenBrowserConsumedRunKey,
     options: Readonly<{ workspace: WorkspaceStore; docker?: DockerClient }>,
   ): Promise<FrozenBrowserCleanupReconciliation> {
-    return FrozenBrowserValidator.reconcileConsumed({
+    return reconcileConsumed({
       directory: this.directory,
       workspace: options.workspace,
       ...client(options.docker),
@@ -153,14 +145,21 @@ export class DirectValidator {
   private constructor(validator: FrozenBrowserValidator) {
     this.validator = validator;
   }
+  /** `identity`, when given, pins an existing journal as WorkerJournal does. */
   static async open(
-    options: Readonly<{ directory: string; workspace: WorkspaceStore; docker?: DockerClient }>,
+    options: Readonly<{
+      directory: string;
+      workspace: WorkspaceStore;
+      docker?: DockerClient;
+      identity?: FrozenBrowserJournalIdentity;
+    }>,
   ): Promise<DirectValidator> {
     return new DirectValidator(
-      await FrozenBrowserValidator.open({
+      await openDirect({
         directory: options.directory,
         workspace: options.workspace,
         ...client(options.docker),
+        ...(options.identity === undefined ? {} : { expectedIdentity: options.identity }),
       }),
     );
   }
@@ -169,5 +168,224 @@ export class DirectValidator {
   }
   close(): Promise<void> {
     return this.validator.close();
+  }
+}
+
+// Internal role openers. Each acquires the directory exclusively and normalises interrupted
+// pending runs; the returned frozen handle carries only its role's methods.
+type RoleOptions = Readonly<{
+  directory: string;
+  workspace?: WorkspaceStore;
+  docker?: DockerClient;
+  expectedIdentity?: FrozenBrowserJournalIdentity;
+}>;
+type PinnedOptions = RoleOptions & Readonly<{ expectedIdentity: FrozenBrowserJournalIdentity }>;
+const pinned = (options: RoleOptions) => {
+  if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
+};
+
+/** Requires an existing owned journal. Recovery may write SQLite but performs no worker effects. */
+export async function openInventory(options: RoleOptions): Promise<FrozenBrowserJournal> {
+  const validator = await FrozenBrowserValidator.acquire(options);
+  return Object.freeze({
+    inventory: () => validator.inventory(),
+    close: () => validator.close(),
+  });
+}
+export async function openAcceptance(
+  options: PinnedOptions,
+): Promise<FrozenBrowserAcceptanceJournal> {
+  pinned(options);
+  const validator = await FrozenBrowserValidator.acquire(options);
+  return Object.freeze({
+    accept: (request: FrozenBrowserRequest, assertCurrentAuthority: () => true) =>
+      validator.accept(request, assertCurrentAuthority),
+    inventory: () => validator.inventory(),
+    close: () => validator.close(),
+  });
+}
+export async function openConsumption(
+  options: PinnedOptions & Readonly<{ workspace: WorkspaceStore }>,
+): Promise<FrozenBrowserConsumptionJournal> {
+  pinned(options);
+  const validator = await FrozenBrowserValidator.acquire(options);
+  return Object.freeze({
+    accept: (request: FrozenBrowserRequest, assertCurrentAuthority: () => true) =>
+      validator.accept(request, assertCurrentAuthority),
+    consume: (
+      acceptance: FrozenBrowserAcceptance,
+      sample: FrozenBrowserCurrentAllowance,
+      signal: AbortSignal,
+      observeAdmission?: FrozenBrowserAdmissionObserver,
+    ): Promise<FrozenBrowserConsumption> =>
+      validator.consume(acceptance, sample, signal, observeAdmission),
+    inventory: () => validator.inventory(),
+    close: () => validator.close(),
+  });
+}
+/** Creates or opens the journal and finalises recorded or incomplete runs (cleanup may reach Docker). */
+export function openDirect(
+  options: RoleOptions & Readonly<{ workspace: WorkspaceStore }>,
+): Promise<FrozenBrowserValidator> {
+  return FrozenBrowserValidator.acquire({ ...options, direct: true });
+}
+
+/** Repairs one consumed run's historical cleanup without execution or evidence export. */
+export async function reconcileConsumed(
+  options: Readonly<{
+    workspace: WorkspaceStore;
+    directory: string;
+    docker?: DockerClient;
+    expectedIdentity: FrozenBrowserJournalIdentity;
+    consumedRun: FrozenBrowserConsumedRunKey;
+  }>,
+): Promise<FrozenBrowserCleanupReconciliation> {
+  const workspace = options.workspace;
+  const directory = resolve(options.directory);
+  if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
+  const expected = exact(admissionSnapshot(options.expectedIdentity), [
+    'ownerId',
+    'configurationDigest',
+  ]);
+  const expectedIdentity = {
+    ownerId: id(expected.ownerId),
+    configurationDigest: sha256(expected.configurationDigest),
+  };
+  const selected = exact(admissionSnapshot(options.consumedRun), [
+    'acceptanceId',
+    'runId',
+    'requestDigest',
+  ]);
+  const consumedRun: FrozenBrowserConsumedRunKey = {
+    acceptanceId: id(selected.acceptanceId),
+    runId: id(selected.runId),
+    requestDigest: sha256(selected.requestDigest),
+  };
+  const validator = await FrozenBrowserValidator.acquireJournal({
+    workspace,
+    directory,
+    docker: options.docker,
+    expectedIdentity,
+    storage: 'existing-only',
+  });
+  try {
+    return await validator.reconcile(consumedRun);
+  } finally {
+    await validator.close();
+  }
+}
+
+/** Reads exactly one consumed run without recovery, worker effects, or report admission. */
+export async function readConsumedReport(
+  options: Readonly<{
+    directory: string;
+    expectedIdentity: FrozenBrowserJournalIdentity;
+    consumedRun: FrozenBrowserConsumedRunKey;
+  }>,
+): Promise<FrozenBrowserConsumedReport> {
+  const directory = resolve(options.directory);
+  if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
+  const expected = exact(admissionSnapshot(options.expectedIdentity), [
+    'ownerId',
+    'configurationDigest',
+  ]);
+  const expectedIdentity = {
+    ownerId: id(expected.ownerId),
+    configurationDigest: sha256(expected.configurationDigest),
+  };
+  const selected = exact(admissionSnapshot(options.consumedRun), [
+    'acceptanceId',
+    'runId',
+    'requestDigest',
+  ]);
+  const consumedRun: FrozenBrowserConsumedRunKey = {
+    acceptanceId: id(selected.acceptanceId),
+    runId: id(selected.runId),
+    requestDigest: sha256(selected.requestDigest),
+  };
+  const journal = await FrozenBrowserValidator.acquireJournal({
+    directory,
+    expectedIdentity,
+    storage: 'existing-only',
+    historical: true,
+  });
+  try {
+    const record = journal.records.find(
+      (record) =>
+        record.kind === 'consumed-acceptance' &&
+        record.acceptance.acceptanceId === consumedRun.acceptanceId &&
+        record.acceptance.requestDigest === consumedRun.requestDigest &&
+        record.execution.run.intent.runId === consumedRun.runId &&
+        record.execution.run.intent.requestDigest === consumedRun.requestDigest,
+    );
+    if (!record || record.kind !== 'consumed-acceptance')
+      return fail('validator-identity-conflict');
+    await journal.guard();
+    return structuredClone(consumedHistory(record));
+  } finally {
+    journal.close();
+  }
+}
+
+/** Selects one action's detached journal history without recovery or report admission. */
+export async function readHistoricalSelection(
+  options: Readonly<{
+    directory: string;
+    expectedIdentity: FrozenBrowserJournalIdentity;
+    action: Readonly<{ caseId: string; actionId: string; epoch: number }>;
+  }>,
+): Promise<HistoricalWorkerSelection | null> {
+  const directory = resolve(options.directory);
+  if (options.expectedIdentity === undefined) fail('worker-journal-identity-required');
+  const expected = exact(admissionSnapshot(options.expectedIdentity), [
+    'ownerId',
+    'configurationDigest',
+  ]);
+  const expectedIdentity = {
+    ownerId: id(expected.ownerId),
+    configurationDigest: sha256(expected.configurationDigest),
+  };
+  const selected = exact(admissionSnapshot(options.action), ['caseId', 'actionId', 'epoch']);
+  const action = {
+    caseId: caseId(selected.caseId),
+    actionId: id(selected.actionId),
+    epoch: integer(selected.epoch),
+  };
+  const journal = await FrozenBrowserValidator.acquireJournal({
+    directory,
+    expectedIdentity,
+    storage: 'existing-only',
+    historical: true,
+  });
+  try {
+    const record = journal.records.find((record) => {
+      const request = recordRequest(record);
+      return (
+        request.action.caseId === action.caseId &&
+        request.action.actionId === action.actionId &&
+        request.action.epoch === action.epoch
+      );
+    });
+    let selection: HistoricalWorkerSelection | null = null;
+    if (record?.kind === 'execution') {
+      const { intent } = record.run;
+      selection = {
+        kind: 'legacy-execution',
+        request: intent.request,
+        requestDigest: sha256(intent.requestDigest),
+        configurationDigest: sha256(intent.configurationDigest),
+        runId: intent.runId,
+      };
+    } else if (record) {
+      const acceptance = acknowledgment(recordAcceptance(record)!);
+      selection =
+        record.kind === 'offline-acceptance'
+          ? { kind: 'accepted-unconsumed', acceptance }
+          : { kind: 'consumed', acceptance, history: consumedHistory(record) };
+    }
+    await journal.guard();
+    return structuredClone(selection);
+  } finally {
+    journal.close();
   }
 }

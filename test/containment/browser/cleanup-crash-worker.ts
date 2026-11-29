@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FrozenBrowserValidator } from '../../../src/frozen-browser.ts';
 import { forbiddenWorkspace } from '../../controller-worker-association-fixture.ts';
 import { dockerTranscript } from '../support/docker-transcript.ts';
+import { reconcileConsumed } from '../../../src/containment/browser/worker-journal.ts';
 
 const [encoded, point] = process.argv.slice(2);
 // The parent's engine, rebuilt from the state file it shares beside the journal.
@@ -39,5 +39,5 @@ if (point === 'removed')
     if (request.args[0] === 'container' && request.args[1] === 'rm') checkpoint();
     return result;
   });
-await FrozenBrowserValidator.reconcileConsumed(options);
+await reconcileConsumed(options);
 throw Error('missed-cleanup-checkpoint');

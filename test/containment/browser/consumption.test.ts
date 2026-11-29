@@ -7,19 +7,27 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { mkdir, readdir } from 'node:fs/promises';
+import { FrozenBrowserValidator } from '../../../src/containment/browser/validator.ts';
 import {
-  FrozenBrowserValidator,
-  frozenBrowserRequest,
   admitFrozenBrowserReport,
-} from '../../../src/frozen-browser.ts';
-import type { FrozenBrowserAcceptance } from '../../../src/frozen-browser.ts';
+  frozenBrowserRequest,
+} from '../../../src/containment/browser/index.ts';
+import type { FrozenBrowserAcceptance } from '../../../src/containment/browser/types.ts';
 import { digest } from '../../../src/domain.ts';
 import { journalRows } from '../../controller-worker-association-fixture.ts';
 import { consumptionFixture, deferred } from '../support/consumption-fixture.ts';
 import { gateCommand } from '../support/docker-transcript.ts';
+import {
+  openAcceptance,
+  openConsumption,
+  openDirect,
+  openInventory,
+} from '../../../src/containment/browser/worker-journal.ts';
 
 const signal = () => new AbortController().signal;
 const allowance = () => 60000;
+// Journal steps (guard, save/saveNow, finalize, close) have no public seam and no Docker command;
+// these tests hold or fail them on the internal validator directly.
 const prototype = FrozenBrowserValidator.prototype;
 
 function writeRows(directory: string, rows: ReturnType<typeof journalRows>) {
@@ -107,16 +115,16 @@ test('consumption runs the existing pipeline once with detached pending inventor
   for (const mode of ['consumption-only', 'acceptance-only', 'journal-only', undefined] as const) {
     const handle =
       mode === undefined
-        ? await FrozenBrowserValidator.open({ directory: f.directory, workspace: f.workspace })
+        ? await openDirect({ directory: f.directory, workspace: f.workspace })
         : mode === 'consumption-only'
           ? await f.open()
           : mode === 'acceptance-only'
-            ? await FrozenBrowserValidator.open({ ...f.options, mode })
-            : await FrozenBrowserValidator.open({ ...f.options, mode });
+            ? await openAcceptance({ ...f.options })
+            : await openInventory({ ...f.options });
     if (mode !== undefined) assert.deepEqual(await Reflect.get(handle, 'inventory')(), expected);
     if (mode === 'consumption-only' || mode === 'acceptance-only')
       assert.deepEqual(await Reflect.get(handle, 'accept')(f.request, () => true), f.accepted);
-    if ('validate' in handle)
+    if (handle instanceof FrozenBrowserValidator)
       await assert.rejects(
         handle.validate(f.request, signal()),
         /validator-acceptance-not-executable/,
@@ -483,7 +491,7 @@ for (const point of ['execution', 'recorded'] as const)
         calls.some((c) => c[0] === 'container' && c[1] === 'rm'),
         false,
       );
-      const inspection = await FrozenBrowserValidator.open({ ...f.options, mode: 'journal-only' });
+      const inspection = await openInventory({ ...f.options });
       const inventory = await inspection.inventory();
       assert.equal(inventory.attempts, 1);
       assert.equal(inventory.contribution, 41943040);
@@ -505,25 +513,24 @@ for (const point of ['execution', 'recorded'] as const)
     },
   );
 
-test('consumption-only requires independently pinned complete storage and snapshots mode before opening', async (t) => {
+test('consumption-only requires independently pinned complete storage and snapshots identity before opening', async (t) => {
   const f = await consumptionFixture(t);
   await f.journal.close();
   const options = { ...f.options, expectedIdentity: { ...f.options.expectedIdentity } };
-  const opening = FrozenBrowserValidator.open(options);
-  Reflect.set(options, 'mode', undefined);
+  const opening = openConsumption(options);
   options.expectedIdentity.ownerId = randomUUID();
   const journal = await opening;
   assert.deepEqual(Object.keys(journal).sort(), ['accept', 'close', 'consume', 'inventory']);
   await journal.close();
   await assert.rejects(
-    FrozenBrowserValidator.open({
+    openConsumption({
       ...f.options,
       expectedIdentity: undefined as unknown as typeof f.options.expectedIdentity,
     }),
     /worker-journal-identity-required/,
   );
   await assert.rejects(
-    FrozenBrowserValidator.open({
+    openConsumption({
       ...f.options,
       expectedIdentity: { ...f.options.expectedIdentity, ownerId: randomUUID() },
     }),
@@ -532,7 +539,7 @@ test('consumption-only requires independently pinned complete storage and snapsh
   const empty = join(f.root, 'empty');
   await mkdir(empty, { mode: 0o700 });
   await assert.rejects(
-    FrozenBrowserValidator.open({ ...f.options, directory: empty }),
+    openConsumption({ ...f.options, directory: empty }),
     /unowned-validator-directory/,
   );
   assert.deepEqual(await readdir(empty), []);
