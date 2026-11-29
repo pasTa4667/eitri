@@ -7,14 +7,9 @@ import { posix } from 'node:path';
 // Seams that are enforced: code outside each module reaches it only through its index.ts.
 // Each module's own tests may also use internals (internal seams), nothing else may.
 const modules = [
-  { source: 'src/validation', tests: 'test/validation', transitional: [] },
-  { source: 'src/budget', tests: 'test/budget', transitional: [] },
-  // src/frozen-browser.ts is the validator itself, extracted piece by piece until C5a moves it in.
-  {
-    source: 'src/containment/browser',
-    tests: 'test/containment',
-    transitional: ['src/frozen-browser.ts'],
-  },
+  { source: 'src/validation', tests: 'test/validation' },
+  { source: 'src/budget', tests: 'test/budget' },
+  { source: 'src/containment/browser', tests: 'test/containment' },
 ];
 
 // Trusted policy that src/ still reads from prototypes/ and scripts/. Shrink it; never grow it.
@@ -57,7 +52,6 @@ test('modules are reached only through their index.ts', async () => {
             within(resolved, module.source) &&
             !within(file, module.source) &&
             !within(file, module.tests) &&
-            !module.transitional.includes(file) &&
             resolved !== `${module.source}/index.ts`
           )
             violations.push(`${file} -> ${resolved}`);
@@ -73,6 +67,23 @@ test('src/validation/ never passes a Docker client to the browser validator', as
     const text = await readFile(posix.join(root, file), 'utf8');
     if (/\bdocker\b|DockerClient|dockerCli/.test(text)) violations.push(file);
   }
+  assert.deepEqual(violations, []);
+});
+
+// ADR-0009: roles are capabilities, not string modes; the old import path is a test-only shim (C5b deletes it).
+test('src/ and prototypes/ use the browser validator interface, not its modes or old path', async () => {
+  const violations: string[] = [];
+  for (const directory of ['src', 'prototypes', 'scripts'])
+    for (const file of await sources(directory)) {
+      if (within(file, 'src/containment/browser') || file === 'src/frozen-browser.ts') continue;
+      const text = await readFile(posix.join(root, file), 'utf8');
+      if (
+        /['"](?:journal|acceptance|consumption)-only['"]|FrozenBrowserValidator|frozen-browser\.ts/.test(
+          text,
+        )
+      )
+        violations.push(file);
+    }
   assert.deepEqual(violations, []);
 });
 

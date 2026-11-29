@@ -442,12 +442,13 @@ After A, the callers are the Validation module, `prototypes/pi-native-check.mjs`
 - Old entry points stay temporarily as thin wrappers in `index.ts` so the tests keep compiling.
 
 **Acceptance criteria:**
-- [ ] No `src/` file imports validator internals. The architecture test's single-entry rule is active for `src/containment/browser/`.
-- [ ] `src/` uses no mode strings (`'journal-only'` etc.).
+- [x] No `src/` file imports validator internals. The architecture test's single-entry rule is active for `src/containment/browser/` (transitional exception removed).
+- [x] `src/` uses no mode strings (`'journal-only'` etc.); a new architecture test also forbids them, `FrozenBrowserValidator` and the old path in `src/`, `prototypes/` and `scripts/`.
 
 **Verification:**
-- [ ] Focused: `node --test test/validation/*.test.ts test/controller-worker-*.test.ts test/pi-native-check.test.mjs test/frozen-browser*.test.ts`
-- [ ] `npm run verify` is green. `npm run check` passes.
+- [x] Focused: `node --test test/validation/*.test.ts test/controller-worker-*.test.ts test/pi-native-check.test.mjs test/frozen-browser*.test.ts` (plus `test/containment/**`, architecture, check-dispatch, consumed-report handoff: 1,115 pass).
+- [x] `npm run verify` is green: 2,612 tests, all pass (2,606 + 5 interface tests in `test/containment/browser/index.test.ts` + 1 architecture test). `npm run check` passes.
+- Done: the new entry points are facades that call the old statics at call time (ADR-0009), because controller-level tests patch those statics to observe Validation's journal access; C5b moves the logic. The old names stay exported from a marked transitional block in `index.ts`, reached by tests through a one-line `src/frozen-browser.ts` shim. C5a also moved the public types to `types.ts`, report admission to `report.ts` and the container inspection checks (`inspectApplied`, `labels`) to `observation.ts`: `validator.ts` is 1,465 lines. Non-executing roles open without a workspace. Fixed the transcript's `commands` counter, which `Object.assign` had frozen at 0.
 
 **Dependencies:** C4
 **Files:** `src/containment/browser/validator.ts` (moved), `src/containment/browser/index.ts` (new), `src/validation/worker-journal.ts`, `src/validation/dispatch.ts`, `src/validation/evidence.ts`, `prototypes/pi-native-check.mjs`

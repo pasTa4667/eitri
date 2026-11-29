@@ -2,10 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { digest, fail, uuid } from '../domain.ts';
 import type { Action, Case } from '../domain.ts';
-import { FrozenBrowserValidator } from '../frozen-browser.ts';
-import type { FrozenBrowserAdmissionObservation, RecoveryInventory } from '../frozen-browser.ts';
+import { WorkerJournal as BrowserJournal } from '../containment/browser/index.ts';
+import type {
+  FrozenBrowserAdmissionObservation,
+  RecoveryInventory,
+} from '../containment/browser/index.ts';
 import { sha256 } from '../workspace.ts';
-import type { WorkspaceStore } from '../workspace.ts';
 import type { ValidationRecords } from './records.ts';
 import type {
   ActionSource,
@@ -20,11 +22,23 @@ import type {
 import { consumedAdmissionObservation, validateLiveWorkerExecutionFacts } from './worker-facts.ts';
 import type { WorkerExecutionScope } from './worker-execution-scope.ts';
 
+/** The contained browser journal a binding pins: its directory and independently retained identity. */
+export function browserJournal(
+  binding: Readonly<{ directory: string; ownerId: string; configurationDigest: string }>,
+): BrowserJournal {
+  return new BrowserJournal({
+    directory: binding.directory,
+    identity: {
+      ownerId: binding.ownerId,
+      configurationDigest: sha256(binding.configurationDigest),
+    },
+  });
+}
+
 export type WorkerJournalPorts = Readonly<{
   transaction<T>(work: () => T): T;
   closing(): boolean;
   serial<T>(work: () => Promise<T>): Promise<T>;
-  workspaces(): WorkspaceStore;
   // A worker scope finished draining; Controller re-evaluates workflow settle.
   drained(): void;
 }>;
@@ -52,21 +66,8 @@ export class WorkerJournal {
     this.records = records;
     this.ports = ports;
   }
-  private async inventory(binding: WorkerJournalBinding): Promise<RecoveryInventory> {
-    const journal = await FrozenBrowserValidator.open({
-      directory: binding.directory,
-      workspace: this.ports.workspaces(),
-      mode: 'journal-only',
-      expectedIdentity: {
-        ownerId: binding.ownerId,
-        configurationDigest: sha256(binding.configurationDigest),
-      },
-    });
-    try {
-      return await journal.inventory();
-    } finally {
-      await journal.close();
-    }
+  private inventory(binding: WorkerJournalBinding): Promise<RecoveryInventory> {
+    return browserJournal(binding).inventory();
   }
   async open() {
     const row = this.db
@@ -219,14 +220,7 @@ export class WorkerJournal {
     );
     return this.ports.serial(async (): Promise<WorkerConsumedHistoryObservation> => {
       if (this.scopes.size !== 0) fail('worker-history-busy');
-      const selected = await FrozenBrowserValidator.readHistoricalSelection({
-        directory: binding.directory,
-        expectedIdentity: {
-          ownerId: binding.ownerId,
-          configurationDigest: sha256(binding.configurationDigest),
-        },
-        action: intent.request.action,
-      });
+      const selected = await browserJournal(binding).selection(intent.request.action);
       if (!selected) return structuredClone({ state: 'absent', intent });
       const observed = selected.kind === 'legacy-execution' ? selected : selected.acceptance;
       if (

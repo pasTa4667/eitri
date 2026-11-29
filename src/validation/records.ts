@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { digest, fail, text, uuid } from '../domain.ts';
 import type { Action, Case } from '../domain.ts';
-import { frozenBrowserRequest } from '../frozen-browser.ts';
+import { frozenBrowserRequest } from '../containment/browser/index.ts';
 import { gitRevision, repositoryId, sha256, workspaceLimits } from '../workspace.ts';
 import { hasFields, validateSourceAction } from './action-source.ts';
 import type {

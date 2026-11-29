@@ -480,11 +480,10 @@ export function dockerTranscript(statePath: string): DockerTranscript {
     >((next, interceptor) => (request) => interceptor(request, next), run);
     return chain(request);
   };
-  return Object.assign(client, {
+  // defineProperty, not Object.assign: assign would copy the getter's value once.
+  Object.defineProperty(client, 'commands', { get: () => commands });
+  return Object.assign(client as typeof client & { readonly commands: number }, {
     statePath,
-    get commands() {
-      return commands;
-    },
     intercept: (interceptor: Interceptor, t?: TestContext) =>
       register(interceptors, interceptor, t),
     state: () => JSON.parse(readFileSync(statePath, 'utf8')) as TranscriptState,

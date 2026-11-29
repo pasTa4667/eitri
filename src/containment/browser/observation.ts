@@ -1,16 +1,18 @@
 // The observation protocol: the worker's framed stdout, its containment census and scenario
-// observations, and the outcome they classify to. Pure: bytes and inspection JSON in, verdicts out.
+// observations, the outcome they classify to, and the container inspection checks (applied
+// configuration and ownership labels). Pure: bytes and inspection JSON in, verdicts out.
 import { checksum, validateOutput } from '../../artifacts.ts';
-import { fail } from '../../domain.ts';
+import { digest, fail } from '../../domain.ts';
 import { profileNameDefinition } from '../../profile-name-definition.ts';
 import type { ProfileNameActual } from '../../profile-name-definition.ts';
-import type { FrozenBrowserOutcome, FrozenBrowserRequest } from '../../frozen-browser.ts';
+import type { FrozenBrowserOutcome, FrozenBrowserRequest } from './types.ts';
+import type { Run } from './journal.ts';
 import {
   applicationVariant,
   admitApplicationResult,
 } from '../../../scripts/profile-reconciliation/application.mjs';
 import { isSandboxStatusVerified } from '../../../prototypes/chromium/sandbox-status.mjs';
-import { baseId, limits } from './configuration.ts';
+import { baseId, entrypoint, labelOwner, labelRun, limits } from './configuration.ts';
 import { array, exact, imageId, object, parseJson, same, string } from './values.ts';
 import type { Json, ObjectValue } from './values.ts';
 
@@ -462,4 +464,181 @@ export function classify(
           ? 'candidate-passed'
           : 'candidate-failed',
   };
+}
+
+/** The created container's applied configuration, checked against the reviewed contract. */
+export function inspectApplied(
+  run: Pick<Run, 'intent' | 'ledger'>,
+  container: ObjectValue,
+  derivedId: string,
+  expectedEnv: string[],
+  reviewedPolicy: Buffer,
+): ObjectValue {
+  labels(run, container.Config);
+  if (
+    run.ledger.container.kind !== 'acquired' ||
+    container.Id !== run.ledger.container.id ||
+    container.Image !== derivedId ||
+    object(container.State).Status !== 'created' ||
+    !same(container.Mounts, [])
+  )
+    fail('container-identity');
+  const c = object(container.Config),
+    h = object(container.HostConfig);
+  if (
+    c.User !== '1001:1001' ||
+    c.WorkingDir !== '/opt/eitri' ||
+    !same(c.Entrypoint, entrypoint) ||
+    (c.Cmd !== undefined && c.Cmd !== null && !same(c.Cmd, [])) ||
+    c.Healthcheck ||
+    c.Volumes ||
+    c.ExposedPorts ||
+    c.StopTimeout !== 2 ||
+    c.OpenStdin !== false ||
+    c.Tty !== false ||
+    !same(envSet(c.Env), expectedEnv)
+  )
+    fail('container-configuration');
+  for (const field of [
+    'Binds',
+    'Mounts',
+    'VolumesFrom',
+    'Devices',
+    'DeviceRequests',
+    'Links',
+    'ExtraHosts',
+    'GroupAdd',
+    'Dns',
+    'DnsOptions',
+    'DnsSearch',
+    'CapAdd',
+  ])
+    if (h[field] !== undefined && h[field] !== null && array(h[field], 0).length)
+      fail('container-host-binding');
+  for (const field of ['PortBindings', 'Sysctls', 'StorageOpt', 'Annotations'])
+    if (h[field] !== undefined && h[field] !== null && Object.keys(object(h[field])).length)
+      fail('container-host-options');
+  for (const field of [
+    'PidMode',
+    'UTSMode',
+    'UsernsMode',
+    'CgroupParent',
+    'ContainerIDFile',
+    'VolumeDriver',
+  ])
+    if (h[field] !== undefined && h[field] !== '') fail('container-host-namespace');
+  if (
+    h.NetworkMode !== 'none' ||
+    h.ReadonlyRootfs !== true ||
+    h.Privileged !== false ||
+    !same(h.CapDrop, ['ALL']) ||
+    h.Memory !== 4294967296 ||
+    h.MemorySwap !== 4294967296 ||
+    h.NanoCpus !== 2e9 ||
+    h.PidsLimit !== 256 ||
+    h.IpcMode !== 'private' ||
+    h.ShmSize !== 256 * 1024 ** 2 ||
+    h.PublishAllPorts !== false ||
+    h.AutoRemove !== false ||
+    (h.Runtime !== undefined && h.Runtime !== 'runc') ||
+    (h.CgroupnsMode !== undefined && h.CgroupnsMode !== 'private') ||
+    !same(h.Tmpfs, { '/tmp': 'rw,exec,nosuid,size=256m,uid=1001,gid=1001' }) ||
+    !same(h.Ulimits, [{ Name: 'core', Hard: 0, Soft: 0 }])
+  )
+    fail('container-resource-contract');
+  for (const field of [
+    'CpuShares',
+    'CpuPeriod',
+    'CpuQuota',
+    'CpuRealtimePeriod',
+    'CpuRealtimeRuntime',
+    'CpuCount',
+    'CpuPercent',
+    'MemoryReservation',
+    'KernelMemory',
+    'KernelMemoryTCP',
+    'BlkioWeight',
+    'IOMaximumIOps',
+    'IOMaximumBandwidth',
+    'OomScoreAdj',
+  ])
+    if (h[field] !== undefined && h[field] !== null && h[field] !== 0)
+      fail('container-resource-override');
+  for (const field of ['CpusetCpus', 'CpusetMems', 'Isolation'])
+    if (h[field] !== undefined && h[field] !== '') fail('container-resource-override');
+  for (const field of [
+    'DeviceCgroupRules',
+    'BlkioWeightDevice',
+    'BlkioDeviceReadBps',
+    'BlkioDeviceWriteBps',
+    'BlkioDeviceReadIOps',
+    'BlkioDeviceWriteIOps',
+  ])
+    if (h[field] !== undefined && h[field] !== null && array(h[field], 0).length)
+      fail('container-device-override');
+  if (
+    (h.Init !== undefined && h.Init !== null && h.Init !== false) ||
+    (h.OomKillDisable !== undefined && h.OomKillDisable !== null && h.OomKillDisable !== false) ||
+    (h.MemorySwappiness !== undefined && h.MemorySwappiness !== null && h.MemorySwappiness !== -1)
+  )
+    fail('container-runtime-override');
+  const restart = object(h.RestartPolicy);
+  if (restart.Name !== 'no' || restart.MaximumRetryCount !== 0) fail('container-restart-policy');
+  const opts = array(h.SecurityOpt, 2).map((s) => string(s, limits.control));
+  if (
+    opts.length !== 2 ||
+    opts.filter((s) => s === 'no-new-privileges' || s === 'no-new-privileges=true').length !== 1 ||
+    opts.filter(
+      (s) => s.startsWith('seccomp=') && same(parseJson(s.slice(8)), parseJson(reviewedPolicy)),
+    ).length !== 1
+  )
+    fail('container-security-policy');
+  return {
+    image: derivedId,
+    inspectionSha256: digest({ config: c, hostConfig: h, mounts: container.Mounts }),
+    config: {
+      User: c.User,
+      WorkingDir: c.WorkingDir,
+      Entrypoint: c.Entrypoint,
+      Cmd: [],
+      StopTimeout: c.StopTimeout,
+      OpenStdin: c.OpenStdin,
+      Tty: c.Tty,
+      Env: envSet(c.Env),
+      Labels: { [labelOwner]: run.intent.owner, [labelRun]: run.intent.runId },
+    },
+    hostConfig: Object.fromEntries(
+      [
+        'NetworkMode',
+        'ReadonlyRootfs',
+        'Privileged',
+        'CapAdd',
+        'CapDrop',
+        'SecurityOpt',
+        'Memory',
+        'MemorySwap',
+        'NanoCpus',
+        'PidsLimit',
+        'IpcMode',
+        'ShmSize',
+        'Tmpfs',
+        'Ulimits',
+        'PublishAllPorts',
+        'AutoRemove',
+        'Runtime',
+        'CgroupnsMode',
+        'RestartPolicy',
+      ]
+        .filter((field) => field in h)
+        .map((field) => [field, h[field]]),
+    ),
+    mounts: [],
+  };
+}
+
+/** The ownership labels every derived image and container must carry. */
+export function labels(run: Pick<Run, 'intent'>, value: unknown) {
+  const labels = object(object(value).Labels);
+  if (labels[labelOwner] !== run.intent.owner || labels[labelRun] !== run.intent.runId)
+    fail('resource-ownership-mismatch');
 }

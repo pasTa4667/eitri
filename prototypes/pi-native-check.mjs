@@ -4,8 +4,8 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureFixtureApplicationInput } from '../src/fixture-profile-name.ts';
-import { FrozenBrowserValidator } from '../src/frozen-browser.ts';
-import { WorkspaceStore, virtualPath, repositoryId } from '../src/workspace.ts';
+import { createWorkerJournal } from '../src/containment/browser/index.ts';
+import { virtualPath, repositoryId } from '../src/workspace.ts';
 import { checksum, validateOutput } from '../src/artifacts.ts';
 import { uuid } from '../src/domain.ts';
 import { applicationVariant } from '../scripts/profile-reconciliation/application.mjs';
@@ -31,34 +31,8 @@ export async function prepareNativeCheck(
     'baseline-with-regressions',
   );
   const journalDirectory = join(store, 'worker-journal');
-  const bootstrapDirectory = join(store, 'bootstrap');
   await mkdir(journalDirectory, { mode: 0o700 });
-  await mkdir(bootstrapDirectory, { mode: 0o700 });
-  const bootstrap = await WorkspaceStore.open({
-    directory: bootstrapDirectory,
-    regressionDirectory: virtualPath('regression'),
-  });
-  let journal;
-  let inventory;
-  try {
-    const validator = await FrozenBrowserValidator.open({
-      directory: journalDirectory,
-      workspace: bootstrap,
-    });
-    await validator.close();
-    journal = await FrozenBrowserValidator.open({
-      directory: journalDirectory,
-      workspace: bootstrap,
-      mode: 'journal-only',
-    });
-    inventory = await journal.inventory();
-  } finally {
-    try {
-      await journal?.close();
-    } finally {
-      await bootstrap.close();
-    }
-  }
+  const identity = await createWorkerJournal(journalDirectory);
   return {
     offlineWorkspace: {
       repositoryId: repositoryId(randomUUID()),
@@ -68,8 +42,8 @@ export async function prepareNativeCheck(
     },
     offlineWorkerJournal: {
       directory: journalDirectory,
-      ownerId: inventory.ownerId,
-      configurationDigest: inventory.configurationDigest,
+      ownerId: identity.ownerId,
+      configurationDigest: identity.configurationDigest,
     },
     offlineWorkerAcceptance: true,
     offlineWorkerConsumption: true,

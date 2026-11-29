@@ -22,7 +22,7 @@ import type {
   FrozenBrowserRequest,
   PendingFrozenBrowserConsumption,
   RecoveryRun,
-} from '../../frozen-browser.ts';
+} from './types.ts';
 import {
   applicationDependencies,
   baseId,

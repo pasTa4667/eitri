@@ -161,7 +161,6 @@ export class Validation {
       transaction: (work) => ports.transaction(work),
       closing: () => ports.closing(),
       serial: (work) => this.serial(work),
-      workspaces: () => this.workspaces!,
       drained: () => ports.workerDrained(),
     });
     const sources = (this.sources = new ActionSources(this.records, {

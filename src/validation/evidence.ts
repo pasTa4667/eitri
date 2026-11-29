@@ -8,7 +8,7 @@ import type {
   CheckResult,
   NativeRealCheckResult,
 } from '../domain.ts';
-import { admitFrozenBrowserConsumedReport } from '../frozen-browser.ts';
+import { admitFrozenBrowserConsumedReport } from '../containment/browser/index.ts';
 import {
   consumedExpectation,
   executionLimits,
